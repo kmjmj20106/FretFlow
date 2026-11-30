@@ -2,8 +2,11 @@ import Foundation
 
 public enum Synthesizer {
     /// Deterministic plucked-string fixture. A demo input, not evidence of real-guitar accuracy.
-    public static func chord(_ chord: GuitarChord, sampleRate: Int = 22_050, duration: Double = 0.75, detuneCents: Double = 0) -> [Float] {
-        tones(midi: chord.midiNotes, sampleRate: sampleRate, duration: duration, detuneCents: detuneCents)
+    public static func chord(
+        _ chord: GuitarChord, sampleRate: Int = 22_050, duration: Double = 0.75,
+        detuneCents: Double = 0, capoFret: Int = 0
+    ) -> [Float] {
+        tones(midi: chord.midiNotes.map { $0 + capoFret }, sampleRate: sampleRate, duration: duration, detuneCents: detuneCents)
     }
 
     public static func tones(midi: [Int], sampleRate: Int = 22_050, duration: Double = 0.75, detuneCents: Double = 0) -> [Float] {

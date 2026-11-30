@@ -11,14 +11,17 @@ struct ContentView: View {
             Rectangle().fill(Palette.line.opacity(0.6)).frame(width: 1)
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    header
-                    if let error = model.error { errorBanner(error) }
+                    if model.page != .tuner {
+                        header
+                        if let error = model.error { errorBanner(error) }
+                    }
                     switch model.page {
                     case .studio: studio
+                    case .tuner: TunerView(model: model)
                     case .library: library
                     case .network: network
                     }
-                    footer
+                    if model.page != .tuner { footer }
                 }.padding(30)
             }
         }
@@ -41,9 +44,9 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 9) {
                 Eyebrow(text: "WORKSPACE").padding(.bottom, 6)
                 ForEach(AppPage.allCases, id: \.self) { page in
-                    Button { model.page = page } label: {
+                    Button { model.goTo(page) } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: page == .studio ? "waveform" : page == .library ? "square.grid.2x2" : "point.3.connected.trianglepath.dotted").frame(width: 18)
+                            Image(systemName: page.icon).frame(width: 18)
                             Text(page.rawValue).font(.system(size: 12, weight: model.page == page ? .semibold : .regular))
                             Spacer(minLength: 0)
                         }
@@ -66,7 +69,8 @@ struct ContentView: View {
                 Circle().fill(model.connected ? Palette.accent : Palette.orange).frame(width: 5, height: 5)
                 Text(model.connected ? "LOCAL ENGINE ONLINE" : "ENGINE OFFLINE").font(.system(size: 8, design: .monospaced)).tracking(0.5)
             }.foregroundStyle(Palette.muted).padding(.top, 20).padding(.bottom, 10)
-            Text("v0.3.1  /  macOS").font(.system(size: 9, design: .monospaced)).foregroundStyle(Palette.muted.opacity(0.5))
+            Text("v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev") + "  /  macOS")
+                .font(.system(size: 9, design: .monospaced)).foregroundStyle(Palette.muted.opacity(0.5))
         }.padding(.horizontal, 18).padding(.bottom, 25).background(Palette.sidebar)
     }
 
@@ -90,6 +94,7 @@ struct ContentView: View {
     private var studio: some View {
         VStack(spacing: 18) {
             controls
+            MetronomeControls(metronome: model.metronome, micActive: model.isListening && model.mode == .microphone)
             HStack(alignment: .top, spacing: 18) {
                 currentCard.frame(maxWidth: .infinity)
                 nextCard.frame(maxWidth: .infinity)
@@ -118,6 +123,13 @@ struct ContentView: View {
                 Text("자유 추천").tag(Optional<MusicalKey>.none)
                 ForEach(MusicalKey.allCases) { Text("키 고정 · " + $0.rawValue).tag(Optional($0)) }
             }.labelsHidden().frame(width: 155)
+            Text("카포").font(.system(size: 10)).foregroundStyle(Palette.muted)
+            Picker("카포 프렛", selection: Binding(get: { model.capoFret }, set: model.setCapoFret)) {
+                Text("없음").tag(0)
+                ForEach(1...12, id: \.self) { Text("\($0)프렛").tag($0) }
+            }
+            .labelsHidden().frame(width: 82)
+            .help("실제 카포를 끼운 프렛을 선택하세요. 코드 성분은 실음으로, 타브 번호는 카포 기준으로 표시해요.")
             Spacer(minLength: 6)
             Toggle("쉬운 운지", isOn: $model.easyOnly).toggleStyle(.switch).controlSize(.mini).font(.system(size: 11)).tint(Palette.accent)
             Button { model.toggleListening() } label: {
@@ -142,6 +154,10 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(model.currentChord?.title ?? "Ready when you are").font(.system(size: 16, weight: .medium))
                         HStack(spacing: 5) { ForEach(model.currentChord?.notes ?? ["?"], id: \.self) { Chip(text: $0, color: Palette.muted) } }
+                        if let chord = model.currentChord, model.capoFret > 0 {
+                            Text("실음 \(chord.id) · 카포 \(model.capoFret) · \(model.shape(for: chord).id) 모양")
+                                .font(.system(size: 11, weight: .medium)).foregroundStyle(Palette.accent)
+                        }
                         if let analysis = model.analysis, model.currentChord?.id == analysis.chord, model.currentChord != nil, !model.manualSelection {
                             Text("패턴 유사도 \(Int(analysis.similarity * 100)) / 100").font(.system(size: 10)).foregroundStyle(Palette.muted)
                                 .help("코드 패턴과의 유사도이며, 인식 정확도나 확률이 아닙니다.")
@@ -149,7 +165,8 @@ struct ContentView: View {
                     }
                     Spacer(minLength: 0)
                 }.frame(height: 118)
-                WaveformView(samples: model.waveform, active: model.isListening).frame(height: 45).padding(.vertical, 10)
+                currentTab
+                WaveformView(samples: model.waveform, active: model.isListening).frame(height: 29).padding(.vertical, 8)
                 HStack(spacing: 6) {
                     Circle().fill(model.isListening ? Palette.accent : Palette.muted).frame(width: 5, height: 5)
                     Text(model.statusText).font(.system(size: 10)).foregroundStyle(Palette.muted).lineLimit(2)
@@ -165,10 +182,33 @@ struct ContentView: View {
                                 ForEach(ChordLibrary.all.filter { $0.root == root }) { chord in Button(chord.id) { model.chooseManually(chord) } }
                             }
                         }
-                    } label: { Text("코드 직접 선택").font(.system(size: 10)) }.menuStyle(.borderlessButton).fixedSize()
+                    } label: { Text(model.capoFret > 0 ? "실음 코드 직접 선택" : "코드 직접 선택").font(.system(size: 10)) }
+                        .menuStyle(.borderlessButton).fixedSize()
                 }
             }
         }
+    }
+
+    private var currentTab: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 7) {
+                Text("현재 코드 타브").font(.system(size: 13, weight: .semibold))
+                Text(model.capoFret > 0 ? "표준 예시 운지 · 0은 카포 위치" : "표준 예시 운지 · 0은 개방현")
+                    .font(.system(size: 10)).foregroundStyle(Palette.muted)
+                Text("x는 치지 않는 줄").font(.system(size: 10)).foregroundStyle(Palette.muted)
+            }
+            Spacer(minLength: 0)
+            if let chord = model.currentChord {
+                Text(model.shape(for: chord).tab)
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Palette.accent).fixedSize()
+                    .textSelection(.enabled)
+            } else {
+                Text("코드 입력 대기").font(.system(size: 11)).foregroundStyle(Palette.muted)
+            }
+        }
+        .padding(.horizontal, 13).frame(minHeight: 110)
+        .background(Palette.background.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var nextCard: some View {
@@ -192,7 +232,14 @@ struct ContentView: View {
                             Button { model.selectedChord = recommendation.chord } label: {
                                 HStack(spacing: 13) {
                                     Text(String(format: "%02d", index + 1)).font(.system(size: 10, design: .monospaced)).foregroundStyle(Palette.muted)
-                                    Text(recommendation.chord.id).font(.system(size: 24, weight: .medium, design: .rounded)).lineLimit(1).minimumScaleFactor(0.6).frame(width: 82, alignment: .leading)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(recommendation.chord.id).font(.system(size: 24, weight: .medium, design: .rounded))
+                                        if model.capoFret > 0 {
+                                            Text("\(model.shape(for: recommendation.chord).id) 모양")
+                                                .font(.system(size: 9)).foregroundStyle(Palette.muted)
+                                        }
+                                    }
+                                    .lineLimit(1).minimumScaleFactor(0.6).frame(width: 82, alignment: .leading)
                                     VStack(alignment: .leading, spacing: 5) {
                                         Text(recommendation.tag).font(.system(size: 11, weight: .medium))
                                         Text(recommendation.reason).font(.system(size: 9)).foregroundStyle(Palette.muted).lineLimit(2).fixedSize(horizontal: false, vertical: true)
@@ -212,22 +259,26 @@ struct ContentView: View {
     }
 
     private var fingeringCard: some View {
-        Panel {
+        let shape = model.shape(for: model.selectedChord)
+        return Panel {
             VStack(alignment: .leading, spacing: 15) {
-                HStack { Eyebrow(text: "PUT YOUR FINGERS HERE"); Spacer(); Chip(text: model.selectedChord.positionLabel) }
+                HStack { Eyebrow(text: "PUT YOUR FINGERS HERE"); Spacer(); Chip(text: shape.positionLabel) }
                 HStack(alignment: .top, spacing: 18) {
-                    ChordDiagram(chord: model.selectedChord).frame(width: 175, height: 195)
+                    ChordDiagram(chord: shape).frame(width: 175, height: 195)
                     VStack(alignment: .leading, spacing: 9) {
                         Text(model.selectedChord.id).font(.system(size: 36, weight: .medium, design: .rounded)).lineLimit(1).minimumScaleFactor(0.55).foregroundStyle(Palette.accent)
-                        Text(model.selectedChord.title).font(.system(size: 11)).foregroundStyle(Palette.muted)
-                        Text(model.selectedChord.fingering).font(.system(size: 12, weight: .medium, design: .monospaced)).padding(.vertical, 5)
+                        Text(model.capoFret > 0 ? "\(shape.id) 모양 · 카포 \(model.capoFret)프렛" : shape.title)
+                            .font(.system(size: 11)).foregroundStyle(Palette.muted)
+                        Text(shape.fingering).font(.system(size: 12, weight: .medium, design: .monospaced)).padding(.vertical, 5)
                         Text("1 검지  2 중지\n3 약지  4 소지").font(.system(size: 10)).foregroundStyle(Palette.muted).lineSpacing(5)
-                        Button { model.play(model.selectedChord) } label: { Label("소리 듣기", systemImage: "speaker.wave.2") }
+                        Button { model.play(model.selectedChord, usingCapo: true) } label: { Label("소리 듣기", systemImage: "speaker.wave.2") }
                             .buttonStyle(AppButton()).disabled(model.isListening && model.mode == .microphone)
                             .help("마이크 분석 중에는 피드백 방지를 위해 재생을 쉬어요.")
                     }.padding(.top, 10)
                 }
-                Text("왼쪽부터 낮은 E현 → 높은 e현 · ○ 개방현 · × 치지 않는 현").font(.system(size: 9)).foregroundStyle(Palette.muted)
+                Text(model.capoFret > 0 ? "프렛 번호는 카포 기준 · ○ 카포 위치 · × 치지 않는 현"
+                                        : "왼쪽부터 낮은 E현 → 높은 e현 · ○ 개방현 · × 치지 않는 현")
+                    .font(.system(size: 9)).foregroundStyle(Palette.muted)
             }
         }
     }
@@ -290,7 +341,7 @@ struct ContentView: View {
                             Text(chord.notes.joined(separator: " · ")).font(.system(size: 10)).foregroundStyle(Palette.muted)
                             HStack {
                                 Button { model.play(chord) } label: { Image(systemName: "speaker.wave.2") }.buttonStyle(AppButton()).disabled(model.isListening && model.mode == .microphone)
-                                Button("연습하기") { model.chooseManually(chord); model.selectedChord = chord; model.page = .studio }.buttonStyle(AppButton())
+                                Button("연습하기") { model.chooseManually(chord); model.selectedChord = chord; model.goTo(.studio) }.buttonStyle(AppButton())
                             }
                         }
                     }

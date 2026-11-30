@@ -18,12 +18,12 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIdentifier</key><string>com.fretflow.guitar</string>
   <key>CFBundleExecutable</key><string>FretFlow</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.3.1</string>
-  <key>CFBundleVersion</key><string>4</string>
+  <key>CFBundleShortVersionString</key><string>0.5.0</string>
+  <key>CFBundleVersion</key><string>7</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>기타 소리를 듣고 현재 코드와 다음 코드의 운지법을 알려드려요. 오디오는 이 Mac에서만 처리하며 저장하지 않아요.</string>
+  <key>NSMicrophoneUsageDescription</key><string>기타 소리를 듣고 코드를 인식하거나 줄의 음높이를 측정해요. 오디오는 이 Mac에서만 처리하며 저장하지 않아요.</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
 </dict></plist>

@@ -64,6 +64,44 @@ final class DetectionTests {
         expectEqual(detector.analyze(samples: Array(repeating: 0.1, count: 100), sampleRate: 22_050).status, "short")
     }
 
+    func testAddedNinthNeedsIndependentEvidence() {
+        let rate = LiveAudioWindows.sampleRate
+
+        func pluckedChord(_ midiNotes: [Int], ninthGain: Double, frames: Int) -> [Float] {
+            var samples = [Float](repeating: 0, count: frames)
+            for (string, midi) in midiNotes.enumerated() {
+                let frequency = 440 * pow(2, Double(midi - 69) / 12)
+                let pitch = midi % 12
+                let thirdHarmonic = pitch == 11 ? 0.70 : 0.18
+                let partials = [1.0, 0.31, thirdHarmonic, 0.10, 0.08, thirdHarmonic * 0.50, 0.05, 0.045, 0.04]
+                let gain = pitch == 6 ? ninthGain : 1
+                for index in samples.indices {
+                    let time = Double(index) / Double(rate) - Double(string) * 0.006
+                    guard time >= 0 else { continue }
+                    let phase = 2 * Double.pi * frequency * time
+                    let tone = partials.enumerated().reduce(0.0) { sum, partial in
+                        sum + partial.element * sin(phase * Double(partial.offset + 1))
+                    }
+                    samples[index] += Float(tone * gain * 0.06 * min(1, time / 0.005) * exp(-2 * time))
+                }
+            }
+            return samples
+        }
+
+        let fixtures: [(id: String, notes: [Int], ninthGain: Double)] = [
+            ("E", [40, 47, 52, 56, 59, 64], 1),
+            ("Eadd9", [40, 47, 54, 56, 59, 64], 0.6),
+            ("Eadd9", [40, 47, 52, 56, 59, 66], 1),
+        ]
+        for frames in [LiveAudioWindows.sampleCount, 16_384] {
+            for fixture in fixtures {
+                let samples = pluckedChord(fixture.notes, ninthGain: fixture.ninthGain, frames: frames)
+                let result = detector.analyze(samples: samples, sampleRate: rate)
+                expectEqual(result.chord, fixture.id, "\(frames) samples, notes \(fixture.notes): \(result.candidates)")
+            }
+        }
+    }
+
     func testLiveAnalysis() {
         let rate = LiveAudioWindows.sampleRate
         for chord in ChordLibrary.all {

@@ -3,6 +3,12 @@ import Foundation
 /// Windowed FFT → spectral peaks → pitch-class profile → chord templates.
 /// The FFT front end is shared with v0.1; bass evidence disambiguates sus2/sus4.
 public struct ChordDetector {
+    private struct SpectralPeak {
+        let frequency: Double
+        let amplitude: Double
+        let pitchClass: Int
+    }
+
     public init() {}
 
     public func analyze(samples: [Float], sampleRate: Int) -> Analysis {
@@ -13,6 +19,8 @@ public struct ChordDetector {
         guard samples.count >= n else { return empty("short", rms: rms) }
         var chroma = [Double](repeating: 0, count: 12)
         var noteEnergy = [Double](repeating: 0, count: 128)
+        var independentSecond = [Bool](repeating: false, count: 12)
+        let binWidth = Double(sampleRate) / Double(n)
         for start in stride(from: 0, through: samples.count - n, by: n / 2) {
             var real = (0..<n).map { index in
                 Double(samples[start + index]) * (0.5 - 0.5 * cos(2 * .pi * Double(index) / Double(n - 1)))
@@ -24,23 +32,33 @@ public struct ChordDetector {
             let high = min(n / 2 - 2, Int(1500 * Double(n) / Double(sampleRate)))
             guard low < high else { continue }
             let peak = magnitude[low...high].max() ?? 1
+            var peaks = [SpectralPeak]()
             for bin in low...high where magnitude[bin] > peak * 0.035 && magnitude[bin] > magnitude[bin - 1] && magnitude[bin] >= magnitude[bin + 1] {
                 let a = log(max(magnitude[bin-1], 1e-12))
                 let b = log(max(magnitude[bin], 1e-12))
                 let c = log(max(magnitude[bin+1], 1e-12))
                 let denominator = a - 2 * b + c
                 let offset = abs(denominator) > 1e-12 ? min(0.5, max(-0.5, 0.5 * (a - c) / denominator)) : 0
-                let frequency = (Double(bin) + offset) * Double(sampleRate) / Double(n)
+                let frequency = (Double(bin) + offset) * binWidth
                 let midi = 69 + 12 * log2(frequency / 440)
                 let nearest = midi.rounded()
                 let distance = abs(midi - nearest)
                 guard distance < 0.42 else { continue }
                 let pitchClass = (Int(nearest) % 12 + 12) % 12
+                peaks.append(.init(frequency: frequency, amplitude: magnitude[bin], pitchClass: pitchClass))
                 let tuningWeight = 1 - distance / 0.6
                 let frequencyWeight = pow(220 / max(110, frequency), 0.32)
                 let energy = pow(magnitude[bin], 0.8) * tuningWeight * frequencyWeight
                 chroma[pitchClass] += energy
                 if (0..<128).contains(Int(nearest)) { noteEnergy[Int(nearest)] += energy }
+            }
+            for (index, note) in peaks.enumerated() {
+                let root = (note.pitchClass + 10) % 12
+                let minimumAmplitude = peak * 0.16
+                guard !independentSecond[root], note.amplitude >= minimumAmplitude else { continue }
+                if hasIndependentSecond(note, in: peaks.prefix(index), root: root, minimumAmplitude: minimumAmplitude, binWidth: binWidth) {
+                    independentSecond[root] = true
+                }
             }
         }
         let maximum = chroma.max() ?? 0
@@ -62,6 +80,7 @@ public struct ChordDetector {
                 return (match + extraTone + (bass == root ? 0.07 : 0)) / 1.12
         }
         for chord in ChordLibrary.all {
+            if (chord.quality == .add9 || chord.quality == .sus2) && !independentSecond[chord.root] { continue }
             var value = score(root: chord.root, intervals: chord.quality.intervals)
             // Common guitar voicings such as x32310 (C7) omit the perfect fifth.
             if chord.quality.isSeventh {
@@ -82,6 +101,25 @@ public struct ChordDetector {
         let accepted = best.score >= 0.70 && margin >= 0.035 && supported
         return .init(chord: accepted ? best.chord : nil, similarity: best.score, margin: margin, chroma: chroma, rms: rms,
                      candidates: Array(candidates.prefix(3)), status: accepted ? "detected" : (!supported ? "unsupported" : "uncertain"))
+    }
+
+    private func hasIndependentSecond(
+        _ note: SpectralPeak, in lowerPeaks: ArraySlice<SpectralPeak>,
+        root: Int, minimumAmplitude: Double, binWidth: Double
+    ) -> Bool {
+        // Example: the third harmonic of B falls almost exactly on F♯.
+        // The second or ninth must stand above the plausible overtones of the other notes.
+        var overtoneCeiling = 0.0
+        let tolerance = binWidth * 0.65 + note.frequency * 0.006
+        for source in lowerPeaks {
+            let interval = (source.pitchClass + 12 - root) % 12
+            guard interval == 0 || interval == 4 || interval == 7 else { continue }
+            let order = (note.frequency / source.frequency).rounded()
+            guard (3...12).contains(order) else { continue }
+            guard abs(note.frequency - source.frequency * order) <= tolerance else { continue }
+            overtoneCeiling = max(overtoneCeiling, source.amplitude * min(0.90, 2.7 / order))
+        }
+        return note.amplitude - overtoneCeiling >= minimumAmplitude
     }
 
     private func empty(_ status: String, rms: Double = 0) -> Analysis {

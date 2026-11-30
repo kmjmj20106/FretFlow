@@ -52,7 +52,18 @@ public struct GuitarChord: Identifiable, Equatable, Sendable {
     public var isMinor: Bool { quality.isMinor }
     public var triadID: String { ChordLibrary.rootNames[root] + (isMinor ? "m" : "") }
     public var fingering: String { frets.map { $0 < 0 ? "×" : String($0) }.joined(separator: " ") }
-    public var midiNotes: [Int] { zip([40,45,50,55,59,64], frets).compactMap { $1 < 0 ? nil : $0 + $1 } }
+    public var midiNotes: [Int] { zip(GuitarString.standard, frets).compactMap { $1 < 0 ? nil : $0.midi + $1 } }
+    public var tab: String {
+        zip(GuitarString.standard, frets).reversed().map { string, fret in
+            let name = string.number == 1 ? "e" : String(string.name.prefix(1))
+            let mark = fret < 0 ? "x" : String(fret)
+            let padding = mark.count == 1 ? "-" : ""
+            return "\(name)|--\(mark)\(padding)--"
+        }.joined(separator: "\n")
+    }
+    public func transposed(by semitones: Int) -> GuitarChord {
+        ChordLibrary.chord(root: root + semitones % 12, quality: quality)
+    }
     public var firstFret: Int { (frets.max() ?? 0) <= 4 ? 1 : (frets.filter { $0 > 0 }.min() ?? 1) }
     public var visibleFrets: Int { max(4, (frets.max() ?? 0) - firstFret + 1) }
     public var barres: [Barre] {
@@ -238,14 +249,17 @@ public enum Harmony {
         return changes.reduce(0, +) / 6
     }
 
-    public static func recommend(after current: String, key: MusicalKey? = nil, history: [String], easyOnly: Bool) -> [Recommendation] {
+    public static func recommend(
+        after current: String, key: MusicalKey? = nil, history: [String], easyOnly: Bool, capoFret: Int = 0
+    ) -> [Recommendation] {
         guard let previous = ChordLibrary.chord(current) else { return [] }
         var context = history
         if context.last != previous.id { context.append(previous.id) }
         let hypotheses = key.map { [KeyHypothesis(key: $0, weight: 1)] } ?? inferKeys(history: context)
         let allowed = key.map { Set($0.chords) }
+        let previousShape = previous.transposed(by: -capoFret)
         let candidates = ChordLibrary.all.filter {
-            $0.id != previous.id && (!easyOnly || $0.isEasy) && (allowed == nil || allowed!.contains($0.id))
+            $0.id != previous.id && (!easyOnly || $0.transposed(by: -capoFret).isEasy) && (allowed == nil || allowed!.contains($0.id))
         }
         struct Features {
             let chord: GuitarChord
@@ -270,7 +284,8 @@ public enum Harmony {
                 sum + (entry.element == chord.id ? pow(0.82, Double(entry.offset)) * 0.75 : 0)
             }
             return Features(chord: chord, common: common, motion: pitchMotion(from: previous, to: chord),
-                            hand: handMotion(from: previous, to: chord), fit: fit, cadence: cadence, repetition: repetition)
+                            hand: handMotion(from: previousShape, to: chord.transposed(by: -capoFret)),
+                            fit: fit, cadence: cadence, repetition: repetition)
         }
         func score(_ f: Features, role: RecommendationRole) -> Double {
             let common = Double(f.common.count) / Double(max(previous.pitchClasses.count, f.chord.pitchClasses.count))

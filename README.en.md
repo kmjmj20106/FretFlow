@@ -42,10 +42,17 @@ The app interface uses Korean labels. The labels below match the buttons in the 
 1. **데모 시작 (Start Demo)** lets you try the app without a guitar or microphone. The TCP server analyzes synthesized guitar samples and the app displays the detected chord.
 2. To play your guitar, select **마이크 (Microphone)**, click **마이크 시작 (Start Microphone)**, and allow microphone access.
 3. Click a suggested chord to see its fingering. Open **TCP 모니터 (TCP Monitor)** to see PCM requests, server responses, and response times.
+4. To tune, open **기타 튜너 (Guitar Tuner)**, choose **마이크 시작 (Start Microphone)**, and pluck one open string at a time. The tuner finds the nearest standard string (E2 A2 D3 G3 B3 E4, A4 = 440 Hz), or you can select a string manually. Aim for 0¢. The app shows **잘 맞았어요 (In tune)** within ±3¢.
+
+### Capo, current chord tab, and metronome
+
+- Choose the physical capo position (frets 1–12) from **카포 (Capo)** in the studio. A C shape with a capo at fret 2 appears as **sounding D · C shape**. The demo also uses the selected capo position.
+- **현재 코드 타브 (Current Chord Tab)** shows one playable fingering for the detected chord. The top line is the high e string. **0** means the capo position, or the open string with no capo. **x** means skip the string.
+- Click **메트로놈 시작 (Start Metronome)** and set a tempo from 40 to 240 BPM. The 4/4 metronome accents the first beat. Starting the microphone mutes the click, and the beat indicators keep moving. Use headphones if you turn the click back on while recording.
 
 ### Trying it with a guitar
 
-- Start with standard tuning (`E A D G B e`, low to high) and no capo.
+- Use standard tuning (`E A D G B e`, low to high), and select your capo fret in the app if you use one.
 - FretFlow listens to the first channel of the Mac's default input device. You can choose the input in **System Settings → Sound → Input**.
 - In a quiet room, strum a chord and let it ring for about a second. Try `C → G → Am → Em` first.
 - If the displayed chord is wrong, use **코드 직접 선택 (Choose Chord)** to correct it.
@@ -103,7 +110,7 @@ The v0.3.1 checks passed with all 96 supported chords on synthesized input. Real
 
 ## Current limitations
 
-Recognition uses signal processing and chord templates. Noise, fast changes, arpeggios, alternate tunings, capos, and other instruments can affect the result. Diminished, augmented, minor-major seventh, ninth, eleventh, thirteenth, and slash chords are outside the supported set. When two chords contain the same notes, a strong bass note helps the analyzer tell them apart. Fingering diagrams show a standard way to play the detected chord.
+Recognition uses signal processing and chord templates. Noise, fast changes, arpeggios, alternate tunings, and other instruments can affect the result. Diminished, augmented, minor-major seventh, ninth, eleventh, thirteenth, and slash chords are outside the supported set. When two chords contain the same notes, a strong bass note helps the analyzer tell them apart. Different fingerings can produce the same notes, so the app shows one playable example.
 
 ## How agentic AI was used
 

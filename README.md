@@ -1,5 +1,7 @@
 # FretFlow
 
+[English](README.en.md)
+
 **기타 소리를 듣고, 다음 코드와 운지법을 알려주는 macOS 앱.**
 
 SwiftUI 네이티브 앱과 별도 Swift TCP 분석 서버로 만든 컴퓨터 네트워크 과제용 프로토타입입니다. 외부 API 키, 유료 서비스, Python 패키지, Node.js 없이 동작합니다.

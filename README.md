@@ -1,0 +1,132 @@
+# FretFlow
+
+**기타 소리를 듣고, 다음 코드와 운지법을 알려주는 macOS 앱.**
+
+SwiftUI 네이티브 앱과 별도 Swift TCP 분석 서버로 만든 컴퓨터 네트워크 과제용 프로토타입입니다. 외부 API 키, 유료 서비스, Python 패키지, Node.js 없이 동작합니다.
+
+## 설치
+
+FretFlow는 macOS 14 이상에서 실행됩니다. 다운로드용 앱은 Apple Silicon(M 시리즈)용입니다. Intel Mac에서는 소스 빌드가 필요하며, Windows에서는 실행할 수 없습니다.
+
+### Apple Silicon용 앱 다운로드
+
+1. [GitHub Releases](https://github.com/kmjmj20106/FretFlow/releases/latest)의 **Assets**에서 `FretFlow-macOS-arm64.zip`을 내려받습니다.
+2. ZIP을 풀고 `FretFlow.app`을 Finder의 **응용 프로그램** 폴더로 옮긴 뒤 엽니다.
+3. 배포 앱은 Apple 공증을 받지 않았습니다. macOS가 다운로드한 앱의 실행을 제한하면 아래 방법으로 직접 빌드할 수 있습니다.
+
+### 소스에서 빌드
+
+터미널에서 Apple Command Line Tools를 설치합니다. Swift 5.9 이상이 필요합니다. 이미 설치되어 있다면 이 단계를 건너뜁니다.
+
+```sh
+xcode-select --install
+```
+
+설치 완료 후 다음 명령을 실행합니다.
+
+```sh
+git clone https://github.com/kmjmj20106/FretFlow.git
+cd FretFlow
+bash scripts/build-app.sh
+open "$HOME/Applications/FretFlow.app"
+```
+
+빌드 스크립트는 앱과 TCP 서버를 함께 패키징합니다. 결과는 `~/Applications/FretFlow.app`에 설치되며, 설치 ZIP도 `dist/`에 만들어집니다.
+
+## 사용 방법
+
+1. 기타 없이 확인하려면 **데모 시작**을 누릅니다. TCP 서버가 합성 기타 샘플을 분석하고 인식한 코드를 표시합니다.
+2. 직접 연주하려면 **마이크 → 마이크 시작**을 누르고 접근 권한을 허용합니다.
+3. 추천 코드 카드를 누르면 해당 운지가 표시됩니다. **TCP 모니터**에서는 앱이 보낸 PCM 요청, 서버의 분석 응답, 응답 시간을 확인할 수 있습니다.
+
+### 기타 테스트 안내
+
+- 표준 튜닝: 낮은 현부터 `E A D G B e`. 카포 없이 시작하세요.
+- 현재 macOS 기본 입력 장치의 첫 번째 채널을 사용합니다. 시스템 설정 → 사운드 → 입력에서 선택할 수 있습니다.
+- 조용한 곳에서 한 코드를 스트로크하고 약 1초 유지합니다.
+- 우선 `C → G → Am → Em`으로 테스트하세요. 인식이 다르면 **코드 직접 선택**으로 수정할 수 있습니다.
+- 마이크 분석 중에는 참고음 재생이 비활성화됩니다. 스피커 소리를 다시 인식하는 것을 줄이기 위함입니다.
+- 인식 점수는 **패턴 유사도**이며 정답 확률이 아닙니다.
+- 녹음은 파일에 저장하지 않으며 외부로 보내지 않습니다. 앱과 서버는 이 Mac의 `127.0.0.1`에서만 통신합니다.
+
+## 구현한 기능
+
+- **96개 코드**: 12개 근음 × 메이저, 마이너, 7, maj7, m7, sus2, sus4, add9.
+- `C C# D Eb E F F# G Ab A Bb B`를 기본 이름으로 사용하며 `Db`, `D#`, `Gb`, `G#`, `A#` 및 ♯/♭ 표기도 검색/조회할 수 있습니다. 같은 소리의 다른 이름은 별도 코드 개수로 세지 않습니다.
+- AVAudioEngine 마이크 입력 → 약 0.37초 오디오 창 → 약 0.093초 간격으로 겹치는 창을 분석.
+- 2개 연속 분석이 같은 코드일 때 마이크 결과를 확정합니다. 실제 표시 시간은 입력 장치의 버퍼와 연주에 따라 달라집니다.
+- 기존 Hann 윈도우 + FFT + 스펙트럼 피크 + 12음 크로마 추출을 유지하고 코드 패턴 비교를 8유형으로 확장했습니다.
+- 가장 낮은 유효 음을 참고해 구성음이 같은 sus2/sus4를 구별합니다. 일반적인 7th 운지의 5음 생략도 허용하며, 모호한 입력은 확정하지 않습니다.
+- 기본값은 **키 선택 없는 자유 추천**. 최근 최대 8개 코드에서 24개 장·단조의 가능성을 가중치로 참고하며 조성 밖 코드도 후보에 둡니다.
+- **자연스럽게 이어가기 / 색채 더하기 / 의외의 전개**를 하나씩 제시합니다. 공통음, 음 간 최소 이동, 표준 운지의 프렛 이동, 최근 반복을 평가하며 같은 근음의 다른 코드도 허용합니다. 선택 이유를 카드에 표시합니다.
+- 필요하면 24개 장·단조 중 **키 고정**을 선택할 수 있습니다. 이 모드에서는 해당 키의 코드만 추천하며 쉬운 운지까지 제한하면 후보가 3개보다 적을 수 있습니다.
+- 쉬운 운지 필터, 바레 표시, 손가락 번호, 개방현/뮤트 표시. 높은 포지션의 시작 프렛과 4~5칸의 운지 범위를 자동 표시합니다.
+- 코드 라이브러리 검색과 8유형 필터, 근음별 직접 선택 메뉴.
+- 세션 내 최근 16개 코드 진행과 12음 성분 시각화.
+- 별도 서버 프로세스, TCP 상태/전송량/응답 시간/메시지 로그, 재연결.
+- 합성 오디오 데모와 참고음 재생. 데모 정답과 실제 분석 결과를 각각 표시합니다.
+
+## 네트워크 요구사항
+
+```text
+FretFlow.app                         FretServer (별도 프로세스)
+AVAudioEngine / 합성 PCM
+       │
+       └── NWConnection ── TCP ──→ NWListener (127.0.0.1:자동 포트)
+                  PCM Float32          │ FFT · 코드 분석
+       ←────────── TCP ────────────────┘
+                  JSON 분석 결과
+       │
+       └── SwiftUI: 코드 · 추천 · 운지 · 통신 지표
+```
+
+Network.framework의 `NWConnection` / `NWListener`와 `.tcp`를 직접 사용합니다. HTTP나 WebSocket 서버가 아닙니다. **TCP는 구현되어 있으며 UDP는 구현하지 않았습니다.** 과제에서 두 프로토콜 모두를 요구한다면 추가 구현이 필요합니다.
+
+TCP 바이트 스트림에서 애플리케이션 메시지 경계를 구분하려고 **4바이트 길이 프리픽스**를 직접 구현했습니다. 분할 수신과 여러 메시지의 합쳐진 수신을 모두 처리합니다. 자세한 규격과 캡처 절차는 [docs/PROTOCOL.md](docs/PROTOCOL.md)를 참고하세요.
+
+## 자동 검사
+
+```sh
+# 프로젝트 디렉터리에서
+swift build
+swift run FretCoreChecks
+python3 scripts/test_tcp.py
+```
+
+`swift run FretCoreChecks`는 분석기, 코드 데이터, 추천 조건, TCP 프레이밍을 검사합니다. `test_tcp.py`는 별도 서버를 실제로 띄워 소켓으로 합성 오디오를 전송하고, 분할/합쳐진 메시지와 잘못된 입력을 검사합니다. Python은 이 통합 테스트에만 사용하며 앱 실행에는 필요하지 않습니다.
+
+**합성 샘플 통과는 실제 기타 정확도를 의미하지 않습니다.** 실제 마이크, 기타, 방의 울림과 잡음, 입력 장치별 검증은 아직 별도로 필요합니다. 사용자 테스트 기록용 표는 [docs/TESTING.md](docs/TESTING.md)에 있습니다.
+
+버전별 검증 결과는 [docs/VALIDATION.md](docs/VALIDATION.md)에 기록했습니다.
+
+## 구조
+
+```text
+Sources/FretCore/      음악 데이터 · 추천 · FFT 분석 · TCP 프레임 · 합성 샘플
+Sources/FretServer/    TCP 서버 실행 파일
+Sources/FretFlow/      SwiftUI 화면 · 마이크 · TCP 클라이언트 · 서버 수명 관리
+Tests/FretCoreTests/   단위 테스트
+scripts/              앱 패키징 · 아이콘 생성 · 실제 TCP 통합 테스트
+docs/                 프로토콜 설명 · 검증 체크리스트 · Agentic AI 개발 기록
+dist/                 실행 앱 ZIP과 아이콘 (생성물)
+```
+
+## 현재 한계
+
+초기 신호처리 기반 프로토타입이며, 학습된 기타 코드 인식 모델은 아닙니다. 잡음·빠른 전환·아르페지오·대체 튜닝·카포·복수 악기에서 오인식할 수 있습니다. dim/aug, mMaj7, 9/11/13th, 슬래시 코드 이름은 지원하지 않습니다. `Csus2`와 `Gsus4`처럼 음 집합이 같은 경우 낮은 음을 참고하므로 근음이 가장 낮은 기본 운지를 권장합니다. 전위형이나 약한 베이스에서는 구분이 어려울 수 있습니다. 음성 입력만으로 사용자가 잡은 정확한 프렛 위치를 유일하게 알아낼 수 없으므로, 인식한 코드의 표준 운지를 보여줍니다. 다음 코드 추천은 선택한 조성과 일반적인 진행에 기반한 제안으로, 유일한 정답이 아닙니다.
+
+## Agentic AI 개발 과정
+
+사용자가 아이디어와 Mac 앱 플랫폼을 결정하고, Codex를 개발 파트너로 사용해 설계 → 구현 → 자동 테스트 → 오류 수정 → 앱 빌드를 진행했습니다. 구체적인 작업과 사용자 검증이 남은 부분은 [docs/AGENTIC_AI.md](docs/AGENTIC_AI.md)에 기록했습니다. 앱 실행 시 LLM 호출은 없습니다.
+
+## 기술 참고
+
+- [Apple Network framework](https://developer.apple.com/documentation/network)
+- [Apple NWListener](https://developer.apple.com/documentation/network/nwlistener)
+- [Apple NWConnection](https://developer.apple.com/documentation/network/nwconnection)
+- [Apple AVAudioEngine](https://developer.apple.com/documentation/avfaudio/avaudioengine)
+- [Fender: suspended chord 구성](https://www.fender.com/articles/chords/the-sus-piciously-easy-way-to-liven-up-basic-chords)
+- [Fender: B7 및 dominant seventh 구성](https://www.fender.com/articles/chords/learn-how-to-play-b7-guitar-chord)
+- [Yamaha: 코드 구성](https://hub.yamaha.com/guitars/g-how-to/constructing-chords-part-2/)
+
+외부 소프트웨어 의존성 없이 Swift/Apple 프레임워크로 구현했습니다.

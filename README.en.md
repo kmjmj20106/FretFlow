@@ -46,7 +46,7 @@ The app interface uses Korean labels. The labels below match the buttons in the 
 
 ### Capo, current chord tab, and metronome
 
-- Choose the physical capo position (frets 1–12) from **카포 (Capo)** in the studio. A C shape with a capo at fret 2 appears as **sounding D · C shape**. The demo also uses the selected capo position.
+- Choose the physical capo position (frets 1–12) from **카포 (Capo)** in the studio. With a capo at fret 2, a C shape appears as a large **C** next to a smaller **실음 D (sounding D)**. Suggestions and fingerings use the same labels. The demo also uses the selected capo position.
 - **현재 코드 타브 (Current Chord Tab)** shows one playable fingering for the detected chord. The top line is the high e string. **0** means the capo position, or the open string with no capo. **x** means skip the string.
 - Click **메트로놈 시작 (Start Metronome)** and set a tempo from 40 to 240 BPM. The 4/4 metronome accents the first beat. Starting the microphone mutes the click, and the beat indicators keep moving. Use headphones if you turn the click back on while recording.
 

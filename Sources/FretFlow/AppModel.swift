@@ -22,6 +22,11 @@ enum AppPage: String, CaseIterable {
 
 private enum ListeningInput { case demo, chord, tuner }
 
+struct PlayedChord: Equatable {
+    let chord: GuitarChord
+    let capoFret: Int
+}
+
 final class AppModel: ObservableObject {
     @Published private(set) var page: AppPage = .studio
     @Published var mode: InputMode = .demo
@@ -43,7 +48,7 @@ final class AppModel: ObservableObject {
     @Published var selectedChord: GuitarChord = ChordLibrary.chord("Am")!
     @Published var manualSelection = false
     @Published var analysis: Analysis?
-    @Published var history = [String]()
+    @Published private(set) var history = [PlayedChord]()
     @Published var waveform = [Float](repeating: 0, count: 100)
     @Published var level = 0.0
     @Published var roundTripMs = 0.0
@@ -75,13 +80,16 @@ final class AppModel: ObservableObject {
 
     private var recommendationCacheKey = ""
     private var recommendationCache = [Recommendation]()
+    private var soundingHistory: [String] { history.map(\.chord.id) }
     var recommendationContext: String {
         if let key { return "키 고정 · " + key.rawValue }
+        let history = soundingHistory
         guard Set(history).count >= 3 else { return "자유 추천 · 연주 흐름을 기다려요" }
         return "흐름 참고 · " + Harmony.inferKeys(history: history).prefix(2).map { $0.key.rawValue }.joined(separator: " / ")
     }
     var recommendations: [Recommendation] {
         guard let currentChord else { return [] }
+        let history = soundingHistory
         let signature = "\(currentChord.id)|\(key?.rawValue ?? "free")|\(easyOnly)|\(capoFret)|\(history.joined(separator: ","))"
         if recommendationCacheKey != signature {
             recommendationCache = Harmony.recommend(after: currentChord.id, key: key, history: history, easyOnly: easyOnly, capoFret: capoFret)
@@ -320,7 +328,11 @@ final class AppModel: ObservableObject {
         guard let chord = ChordLibrary.chord(id) else { return }
         let changed = currentChord?.id != id
         if changed { currentChord = chord }
-        if history.last != id { history.append(id); history = Array(history.suffix(16)) }
+        let played = PlayedChord(chord: chord, capoFret: capoFret)
+        if history.last != played {
+            history.append(played)
+            history = Array(history.suffix(16))
+        }
         if changed, let next = recommendations.first { selectedChord = next.chord }
     }
 

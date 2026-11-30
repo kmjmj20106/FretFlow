@@ -148,16 +148,13 @@ struct ContentView: View {
                     Chip(text: model.manualSelection ? "MANUAL" : model.mode == .demo ? "DEMO INPUT" : model.isListening ? "LIVE INPUT" : "MIC READY", color: model.mode == .demo ? Palette.orange : Palette.accent)
                 }
                 HStack(alignment: .center, spacing: 20) {
-                    Text(model.currentChord?.id ?? "—").font(.system(size: 78, weight: .medium, design: .rounded)).tracking(-2).lineLimit(1).minimumScaleFactor(0.4)
-                        .foregroundStyle(model.currentChord == nil ? Palette.muted.opacity(0.35) : Palette.accent)
-                        .frame(width: 155, alignment: .leading)
+                    practiceChordName(model.currentChord, capoFret: model.capoFret, size: 78,
+                                      color: model.currentChord == nil ? Palette.muted.opacity(0.35) : Palette.accent)
+                        .frame(width: model.capoFret > 0 ? 188 : 155, alignment: .leading)
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(model.currentChord?.title ?? "Ready when you are").font(.system(size: 16, weight: .medium))
+                        Text(model.currentChord.map { model.shape(for: $0).title } ?? "Ready when you are")
+                            .font(.system(size: 16, weight: .medium)).lineLimit(1).minimumScaleFactor(0.7)
                         HStack(spacing: 5) { ForEach(model.currentChord?.notes ?? ["?"], id: \.self) { Chip(text: $0, color: Palette.muted) } }
-                        if let chord = model.currentChord, model.capoFret > 0 {
-                            Text("실음 \(chord.id) · 카포 \(model.capoFret) · \(model.shape(for: chord).id) 모양")
-                                .font(.system(size: 11, weight: .medium)).foregroundStyle(Palette.accent)
-                        }
                         if let analysis = model.analysis, model.currentChord?.id == analysis.chord, model.currentChord != nil, !model.manualSelection {
                             Text("패턴 유사도 \(Int(analysis.similarity * 100)) / 100").font(.system(size: 10)).foregroundStyle(Palette.muted)
                                 .help("코드 패턴과의 유사도이며, 인식 정확도나 확률이 아닙니다.")
@@ -179,12 +176,30 @@ struct ContentView: View {
                     Menu {
                         ForEach(0..<12) { root in
                             Menu(ChordLibrary.rootNames[root]) {
-                                ForEach(ChordLibrary.all.filter { $0.root == root }) { chord in Button(chord.id) { model.chooseManually(chord) } }
+                                ForEach(ChordLibrary.all.filter { $0.root == root }) { shape in
+                                    let sounding = shape.transposed(by: model.capoFret)
+                                    Button(model.capoFret > 0 ? "\(shape.id) · 실음 \(sounding.id)" : shape.id) {
+                                        model.chooseManually(sounding)
+                                    }
+                                }
                             }
                         }
-                    } label: { Text(model.capoFret > 0 ? "실음 코드 직접 선택" : "코드 직접 선택").font(.system(size: 10)) }
+                    } label: { Text("코드 직접 선택").font(.system(size: 10)) }
                         .menuStyle(.borderlessButton).fixedSize()
                 }
+            }
+        }
+    }
+
+    private func practiceChordName(_ chord: GuitarChord?, capoFret: Int, size: CGFloat, color: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: size >= 36 ? 8 : 5) {
+            Text(chord?.transposed(by: -capoFret).id ?? "—")
+                .font(.system(size: size, weight: .medium, design: .rounded))
+                .foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.40)
+            if let chord, capoFret > 0 {
+                Text("실음 \(chord.id)")
+                    .font(.system(size: size >= 36 ? 11 : 9, weight: .medium))
+                    .foregroundStyle(Palette.muted).fixedSize()
             }
         }
     }
@@ -222,7 +237,9 @@ struct ContentView: View {
                         Image(systemName: "arrow.triangle.branch").font(.system(size: 28, weight: .light)).foregroundStyle(Palette.muted)
                         Text(model.currentChord == nil ? "첫 코드를 들으면\n어울리는 다음 코드를 제안해요." : "현재 키와 쉬운 운지 조건을\n모두 만족하는 후보가 없어요.").font(.system(size: 12)).multilineTextAlignment(.center).foregroundStyle(Palette.muted).lineSpacing(6)
                         Button(model.currentChord == nil ? "C 코드로 먼저 둘러보기" : "운지 제한 풀기") {
-                            if model.currentChord == nil { model.chooseManually(ChordLibrary.chord("C")!) }
+                            if model.currentChord == nil {
+                                model.chooseManually(ChordLibrary.chord("C")!.transposed(by: model.capoFret))
+                            }
                             else { model.easyOnly = false }
                         }.buttonStyle(AppButton())
                     }.frame(maxWidth: .infinity).frame(height: 228)
@@ -232,14 +249,8 @@ struct ContentView: View {
                             Button { model.selectedChord = recommendation.chord } label: {
                                 HStack(spacing: 13) {
                                     Text(String(format: "%02d", index + 1)).font(.system(size: 10, design: .monospaced)).foregroundStyle(Palette.muted)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(recommendation.chord.id).font(.system(size: 24, weight: .medium, design: .rounded))
-                                        if model.capoFret > 0 {
-                                            Text("\(model.shape(for: recommendation.chord).id) 모양")
-                                                .font(.system(size: 9)).foregroundStyle(Palette.muted)
-                                        }
-                                    }
-                                    .lineLimit(1).minimumScaleFactor(0.6).frame(width: 82, alignment: .leading)
+                                    practiceChordName(recommendation.chord, capoFret: model.capoFret, size: 24, color: Palette.text)
+                                        .frame(width: model.capoFret > 0 ? 111 : 82, alignment: .leading)
                                     VStack(alignment: .leading, spacing: 5) {
                                         Text(recommendation.tag).font(.system(size: 11, weight: .medium))
                                         Text(recommendation.reason).font(.system(size: 9)).foregroundStyle(Palette.muted).lineLimit(2).fixedSize(horizontal: false, vertical: true)
@@ -266,8 +277,8 @@ struct ContentView: View {
                 HStack(alignment: .top, spacing: 18) {
                     ChordDiagram(chord: shape).frame(width: 175, height: 195)
                     VStack(alignment: .leading, spacing: 9) {
-                        Text(model.selectedChord.id).font(.system(size: 36, weight: .medium, design: .rounded)).lineLimit(1).minimumScaleFactor(0.55).foregroundStyle(Palette.accent)
-                        Text(model.capoFret > 0 ? "\(shape.id) 모양 · 카포 \(model.capoFret)프렛" : shape.title)
+                        practiceChordName(model.selectedChord, capoFret: model.capoFret, size: 36, color: Palette.accent)
+                        Text(model.capoFret > 0 ? "카포 \(model.capoFret)프렛" : shape.title)
                             .font(.system(size: 11)).foregroundStyle(Palette.muted)
                         Text(shape.fingering).font(.system(size: 12, weight: .medium, design: .monospaced)).padding(.vertical, 5)
                         Text("1 검지  2 중지\n3 약지  4 소지").font(.system(size: 10)).foregroundStyle(Palette.muted).lineSpacing(5)
@@ -305,11 +316,12 @@ struct ContentView: View {
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(Array(model.history.enumerated()), id: \.offset) { index, chord in
+                            ForEach(Array(model.history.enumerated()), id: \.offset) { index, played in
                                 if index > 0 { Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(Palette.muted) }
-                                Text(chord).font(.system(size: 12, weight: .medium)).padding(.horizontal, 11).padding(.vertical, 8)
-                                    .background(index == model.history.count - 1 ? Palette.accent.opacity(0.13) : Palette.raised, in: RoundedRectangle(cornerRadius: 7))
-                                    .foregroundStyle(index == model.history.count - 1 ? Palette.accent : Palette.text)
+                                let isLatest = index == model.history.count - 1
+                                practiceChordName(played.chord, capoFret: played.capoFret, size: 12, color: isLatest ? Palette.accent : Palette.text)
+                                    .padding(.horizontal, 11).padding(.vertical, 8)
+                                    .background(isLatest ? Palette.accent.opacity(0.13) : Palette.raised, in: RoundedRectangle(cornerRadius: 7))
                             }
                         }
                     }

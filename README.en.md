@@ -15,7 +15,9 @@ Use the practice studio to identify chords, find playable fingerings, and try th
 3. Click **타브 만들기 (Create Tab)** on a guitar or bass track. Edit notes, frets and tempo, and follow the score as the source or selected tracks play.
 4. Click **PDF 저장 (Save PDF)** and select **Save as PDF** in the print dialog. **프로젝트 저장 (Save Project)** downloads a `.fretflow` file with the source audio, stems, edits and playback position. Reopen it with **프로젝트 열기 (Open Project)**.
 
-Audio processing runs in the browser. Live microphone chord recognition, the tuner and YouTube link import are available in the macOS app.
+Open **YouTube 링크 (YouTube Link)** to play a video. After transcribing a local copy of the song, select **YouTube** as the playback source to follow the score or click a measure to seek the video. If the video has a separate intro, enter its length under **영상 시작 차이(초) (Video Offset)**. Projects retain the link and offset.
+
+The web app uses the official YouTube player. Separation and transcription run on the selected local audio file. Live microphone chord recognition and the tuner are available in the macOS app.
 
 To run the web app from source with Node.js 22 or later, run the following and open [the local app](http://localhost:4178).
 

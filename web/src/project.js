@@ -1,4 +1,5 @@
 import { BlobReader, BlobWriter, TextReader, TextWriter, ZipReader, ZipWriter } from "@zip.js/zip.js";
+import { isVideoId, VIDEO_OFFSET_LIMIT } from "./youtube.js";
 import { MAX_SECONDS, MAX_WAVE_SIZE, waveInfo } from "./wave.js";
 
 export const trackIDs = new Set(["bass", "guitar", "acoustic-guitar", "electric-guitar",
@@ -41,7 +42,10 @@ function validatedManifest(data) {
       data.tracks.includes(id) && validScore(score, instrumentFor(id), data.duration))
     || !Array.isArray(data.selectedTracks) || data.selectedTracks.some(id => !data.tracks.includes(id))
     || !Number.isFinite(data.playhead) || ![1, 0.75, 0.5].includes(data.speed)
-    || typeof data.playOriginal !== "boolean") throw fail();
+    || typeof data.playOriginal !== "boolean"
+    || (data.youtube != null && (!isVideoId(data.youtube.id)
+      || !Number.isFinite(data.youtube.offset) || Math.abs(data.youtube.offset) > VIDEO_OFFSET_LIMIT
+      || typeof data.youtube.selected !== "boolean"))) throw fail();
   return {...data, title:data.title.slice(0,180), selectedTracks:[...new Set(data.selectedTracks)],
     activeTab:Object.hasOwn(data.scores, data.activeTab) ? data.activeTab : null,
     playhead:Math.max(0,Math.min(data.duration,data.playhead))};

@@ -8,13 +8,13 @@ const root=resolve("dist");
 const server=createServer(async (req,res)=>{
   const path=new URL(req.url,"http://localhost").pathname;
   if(!/^\/[a-zA-Z0-9_./-]*$/.test(path)||path.split("/").includes("..")) return res.writeHead(404).end();
-  const filename=resolve(root,"."+ (path==="/" ? "/index.html" : path));
+  const filename=resolve(root,"."+ (path==="/"||path==="/watch" ? "/index.html" : path));
   try {
     const info=await stat(filename);
     if(!info.isFile())return res.writeHead(404).end();
     const mime=types[filename.split(".").at(-1)];
-    res.writeHead(200,{"Content-Type":mime??"application/octet-stream","Content-Length":info.size,
-      "Cross-Origin-Opener-Policy":"same-origin","Cross-Origin-Embedder-Policy":"require-corp"});
+    const isolation=path==="/watch"?{}:{"Cross-Origin-Opener-Policy":"same-origin","Cross-Origin-Embedder-Policy":"require-corp"};
+    res.writeHead(200,{"Content-Type":mime??"application/octet-stream","Content-Length":info.size,...isolation});
     createReadStream(filename).pipe(res);
   } catch { res.writeHead(404).end(); }
 });

@@ -8,14 +8,14 @@ enum AppPage: String, CaseIterable {
     case studio = "연습 스튜디오"
     case tuner = "기타 튜너"
     case library = "코드 라이브러리"
-    case network = "TCP 모니터"
+    case separation = "음원 분리"
 
     var icon: String {
         switch self {
         case .studio: return "waveform"
         case .tuner: return "tuningfork"
         case .library: return "square.grid.2x2"
-        case .network: return "point.3.connected.trianglepath.dotted"
+        case .separation: return "waveform.badge.magnifyingglass"
         }
     }
 }
@@ -27,6 +27,7 @@ struct PlayedChord: Equatable {
     let capoFret: Int
 }
 
+@MainActor
 final class AppModel: ObservableObject {
     @Published private(set) var page: AppPage = .studio
     @Published var mode: InputMode = .demo
@@ -34,6 +35,7 @@ final class AppModel: ObservableObject {
     @Published var easyOnly = false
     @Published private(set) var capoFret = 0
     let metronome = PracticeMetronome()
+    let separation = SeparationModel()
     @Published private var listeningInput: ListeningInput?
     @Published private var microphoneRequest: UUID?
     @Published private(set) var tunerFrequency: Double?
@@ -42,7 +44,6 @@ final class AppModel: ObservableObject {
     var isTuning: Bool { listeningInput == .tuner }
     var requestingPermission: Bool { microphoneRequest != nil }
     @Published var connected = false
-    @Published var endpoint = "서버 시작 중…"
     @Published var error: String?
     @Published var currentChord: GuitarChord?
     @Published var selectedChord: GuitarChord = ChordLibrary.chord("Am")!
@@ -50,18 +51,9 @@ final class AppModel: ObservableObject {
     @Published var analysis: Analysis?
     @Published private(set) var history = [PlayedChord]()
     @Published var waveform = [Float](repeating: 0, count: 100)
-    @Published var level = 0.0
-    @Published var roundTripMs = 0.0
-    @Published var processingMs = 0.0
-    @Published var sentBytes = 0
-    @Published var receivedBytes = 0
-    @Published var completed = 0
-    @Published var skipped = 0
-    @Published var events = [NetworkEvent]()
     @Published var expectedDemoChord: String?
     @Published var libraryFilter = ""
     @Published var libraryQuality: ChordQuality?
-    @Published var lastSequence: UInt32 = 0
 
     private let client = TCPClient()
     private let capture = AudioCapture()
@@ -75,18 +67,13 @@ final class AppModel: ObservableObject {
     private var minimumSequence: UInt32 = 0
     private var candidateChord: String?
     private var missingSince: TimeInterval?
+    private var lastWaveformTime: TimeInterval = 0
     private var observers = [NSObjectProtocol]()
     private let demoProgression = ["C", "G", "Am", "F", "Cmaj7", "Am7", "Dm7", "G7", "Cadd9", "Dsus4", "D", "F#m", "Bb", "C"]
 
     private var recommendationCacheKey = ""
     private var recommendationCache = [Recommendation]()
     private var soundingHistory: [String] { history.map(\.chord.id) }
-    var recommendationContext: String {
-        if let key { return "키 고정 · " + key.rawValue }
-        let history = soundingHistory
-        guard Set(history).count >= 3 else { return "자유 추천 · 연주 흐름을 기다려요" }
-        return "흐름 참고 · " + Harmony.inferKeys(history: history).prefix(2).map { $0.key.rawValue }.joined(separator: " / ")
-    }
     var recommendations: [Recommendation] {
         guard let currentChord else { return [] }
         let history = soundingHistory
@@ -106,18 +93,18 @@ final class AppModel: ObservableObject {
     }
     var statusText: String {
         if requestingPermission { return "마이크 권한을 확인하고 있어요" }
-        if !connected { return "분석 서버 연결을 확인해 주세요" }
+        if !connected { return "코드 분석 연결 대기 중" }
         if !isListening {
-            if manualSelection { return "직접 선택한 코드예요" }
-            return currentChord == nil ? "준비됐어요. 첫 코드를 들려주세요." : "일시정지 · 마지막 분석 결과예요"
+            if manualSelection { return "직접 선택한 코드" }
+            return currentChord == nil ? "시작 버튼을 눌러 코드를 인식하세요." : "일시정지 · 마지막 인식 결과"
         }
-        if manualSelection { return "직접 선택한 코드 · 다음 분석을 기다려요" }
-        if mode == .demo { return "합성 기타 샘플을 TCP 서버에서 분석하고 있어요" }
+        if manualSelection { return "직접 선택한 코드 · 다음 분석 대기 중" }
+        if mode == .demo { return "데모 분석 중" }
         switch analysis?.status {
         case "silence": return "기타 소리를 기다리고 있어요"
         case "unsupported": return "라이브러리의 \(ChordLibrary.all.count)개 지원 코드로 연주해 주세요"
         case "uncertain": return "코드를 한 번 치고 잠시 유지해 주세요"
-        case "detected": return "듣고 있어요. 다음 코드를 이어 연주해 보세요."
+        case "detected": return "코드 인식 중"
         default: return "소리를 모으고 있어요…"
         }
     }
@@ -126,27 +113,19 @@ final class AppModel: ObservableObject {
         client.onState = { [weak self] ready, message in
             guard let self else { return }
             self.connected = ready
-            if ready { self.endpoint = message; self.error = nil }
+            if ready { self.error = nil }
             else {
                 self.error = message
                 if self.page != .tuner { self.stopListening() }
             }
         }
-        client.onEvent = { [weak self] direction, detail in
+        client.onResponse = { [weak self] response, _, _ in
             guard let self else { return }
-            self.events.insert(.init(direction: direction, detail: detail), at: 0)
-            self.events = Array(self.events.prefix(60))
-            self.refreshCounters()
-        }
-        client.onResponse = { [weak self] response, latency, _ in
-            guard let self else { return }
-            self.roundTripMs = latency; self.processingMs = response.processingMs
-            self.lastSequence = response.sequence; self.refreshCounters()
             guard self.isListening, response.sequence >= self.minimumSequence else { return }
             if let error = response.error { self.error = error; return }
             guard let analysis = response.analysis else { return }
             self.analysis = analysis
-            self.manualSelection = false
+            if self.manualSelection { self.manualSelection = false }
             if let chord = analysis.chord {
                 self.missingSince = nil
                 let confirmed = self.mode == .demo || self.candidateChord == chord
@@ -165,9 +144,12 @@ final class AppModel: ObservableObject {
             guard let self, self.listeningInput == .chord else { return }
             self.client.send(samples: samples, sampleRate: LiveAudioWindows.sampleRate)
         }
-        capture.onMeter = { [weak self] rms, waveform in
+        capture.onMeter = { [weak self] _, waveform in
             guard let self, self.listeningInput == .chord else { return }
-            self.level = rms; self.waveform = waveform
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now - self.lastWaveformTime >= 1.0 / 25 else { return }
+            self.lastWaveformTime = now
+            self.waveform = waveform
         }
         capture.onPitch = { [weak self] frequency in
             guard let self, self.isTuning else { return }
@@ -178,11 +160,15 @@ final class AppModel: ObservableObject {
                 self.tunerFrequency = frequency
             }
         }
-        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in self?.shutdown() })
+        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.shutdown() }
+        })
         observers.append(NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] _ in
-            guard let self, let input = self.listeningInput, input != .demo else { return }
-            self.stopListening()
-            self.setMicrophoneError("오디오 입력 장치가 바뀌었어요. 마이크를 다시 시작해 주세요.", for: input)
+            MainActor.assumeIsolated {
+                guard let self, let input = self.listeningInput, input != .demo else { return }
+                self.stopListening()
+                self.setMicrophoneError("오디오 입력 장치가 바뀌었어요. 마이크를 다시 시작해 주세요.", for: input)
+            }
         })
         launchBackend()
     }
@@ -190,7 +176,7 @@ final class AppModel: ObservableObject {
     func launchBackend() {
         stopListening()
         client.disconnect(); connected = false
-        endpoint = "서버 시작 중…"; error = nil
+        error = nil
         bootID = UUID()
         let token = bootID
         outputPipe?.fileHandleForReading.readabilityHandler = nil
@@ -244,7 +230,9 @@ final class AppModel: ObservableObject {
     func goTo(_ destination: AppPage) {
         guard page != destination else { return }
         if page == .studio { metronome.stop() }
-        if page == .tuner || destination == .tuner { stopListening() }
+        if page == .studio || page == .tuner { stopListening() }
+        if page == .separation { separation.pausePlayback() }
+        player.stop()
         page = destination
     }
 
@@ -254,6 +242,7 @@ final class AppModel: ObservableObject {
             else if !requestingPermission { startMicrophone(for: .tuner) }
             return
         }
+        guard page == .studio else { return }
         if isListening { stopListening(); return }
         guard connected, !requestingPermission else { return }
         error = nil; player.stop()
@@ -301,7 +290,9 @@ final class AppModel: ObservableObject {
     private func beginDemo() {
         resetRecognition(); listeningInput = .demo; demoIndex = 0
         sendDemo()
-        demoTimer = Timer.scheduledTimer(withTimeInterval: 2.4, repeats: true) { [weak self] _ in self?.sendDemo() }
+        demoTimer = Timer.scheduledTimer(withTimeInterval: 2.4, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sendDemo() }
+        }
     }
 
     private func sendDemo() {
@@ -310,7 +301,6 @@ final class AppModel: ObservableObject {
         expectedDemoChord = shape.transposed(by: capoFret).id; demoIndex += 1
         let samples = Synthesizer.chord(shape, capoFret: capoFret)
         waveform = stride(from: 0, to: samples.count, by: max(1, samples.count / 120)).map { samples[$0] }
-        level = sqrt(samples.reduce(0.0) { $0 + Double($1 * $1) } / Double(samples.count))
         client.send(samples: samples, sampleRate: 22_050)
     }
 
@@ -321,7 +311,8 @@ final class AppModel: ObservableObject {
         microphoneRequest = nil
         tunerFrequency = nil
         minimumSequence = client.sequence &+ 1
-        level = 0; waveform = Array(repeating: 0, count: 100); expectedDemoChord = nil
+        lastWaveformTime = 0
+        waveform = Array(repeating: 0, count: 100); expectedDemoChord = nil
     }
 
     private func accept(_ id: String) {
@@ -351,11 +342,8 @@ final class AppModel: ObservableObject {
     func openMicrophoneSettings() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
     }
-    private func refreshCounters() {
-        sentBytes = client.sentBytes; receivedBytes = client.receivedBytes
-        completed = client.completed; skipped = client.skipped
-    }
     func shutdown() {
+        separation.shutdown()
         bootID = UUID(); stopListening(); player.stop(); metronome.stop(); client.disconnect()
         outputPipe?.fileHandleForReading.readabilityHandler = nil
         server?.terminationHandler = nil

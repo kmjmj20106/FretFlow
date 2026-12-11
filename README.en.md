@@ -2,13 +2,13 @@
 
 [한국어](README.md)
 
-**A macOS app that recognizes the guitar chord you play, suggests what to play next, and shows you where to put your fingers.**
+**Live guitar tools on macOS, with stem separation and tablature on macOS and Windows.**
 
-FretFlow was built for a computer networking assignment. It pairs a native SwiftUI app with a separate Swift server that analyzes audio over TCP. The app runs locally and requires no API keys, paid services, or third-party packages.
+Use the practice studio to identify chords, find playable fingerings, and try the next chord. Open an audio file to isolate guitar and bass parts, listen to each track, and transcribe it to tablature. Audio processing runs locally and requires no API key.
 
 ## Installation
 
-FretFlow requires macOS 14 or later. The downloadable app is built for Apple Silicon (M-series Macs). Intel Mac users can build from source. Windows is unsupported.
+FretFlow requires macOS 14 or later. The downloadable app and separation engine support Apple Silicon (M-series Macs). On Intel Macs, the practice features can be built from source.
 
 ### Download the Apple Silicon app
 
@@ -35,13 +35,21 @@ open "$HOME/Applications/FretFlow.app"
 
 The build script packages the app and its TCP server together. It installs the app at `~/Applications/FretFlow.app` and writes a ZIP to `dist/`.
 
+### Windows 10/11 x64
+
+1. Install 64-bit Python 3.11–3.13 and FFmpeg. Verify `ffmpeg -version` in a fresh terminal. You can install FFmpeg with `winget install -e --id Gyan.FFmpeg`.
+2. Extract `FretFlow-Windows-x64.zip` and launch `windows\Start-FretFlow.cmd`. The same launcher also works from the repository. It installs the engine on first launch and opens a local browser interface.
+3. The Windows interface supports stem separation, single-note guitar and bass transcription, score editing, synchronized playback, WAV export, and project files. YouTube import requires yt-dlp and Deno on PATH. For PDF export, choose **Save as PDF** in the browser print dialog.
+
+Live chord recognition, the tuner, and the chord library are available in the macOS app.
+
 ## Using the app
 
 The app interface uses Korean labels. The labels below match the buttons in the app.
 
 1. **데모 시작 (Start Demo)** lets you try the app without a guitar or microphone. The TCP server analyzes synthesized guitar samples and the app displays the detected chord.
 2. To play your guitar, select **마이크 (Microphone)**, click **마이크 시작 (Start Microphone)**, and allow microphone access.
-3. Click a suggested chord to see its fingering. Open **TCP 모니터 (TCP Monitor)** to see PCM requests, server responses, and response times.
+3. Click a suggested chord to see its fingering. Use **코드 라이브러리 (Chord Library)** to search for a chord or hear how a fingering sounds.
 4. To tune, open **기타 튜너 (Guitar Tuner)**, choose **마이크 시작 (Start Microphone)**, and pluck one open string at a time. The tuner finds the nearest standard string (E2 A2 D3 G3 B3 E4, A4 = 440 Hz), or you can select a string manually. Aim for 0¢. The app shows **잘 맞았어요 (In tune)** within ±3¢.
 
 ### Capo, current chord tab, and metronome
@@ -49,6 +57,18 @@ The app interface uses Korean labels. The labels below match the buttons in the 
 - Choose the physical capo position (frets 1–12) from **카포 (Capo)** in the studio. With a capo at fret 2, a C shape appears as a large **C** next to a smaller **실음 D (sounding D)**. Suggestions and fingerings use the same labels. The demo also uses the selected capo position.
 - **현재 코드 타브 (Current Chord Tab)** shows one playable fingering for the detected chord. The top line is the high e string. **0** means the capo position, or the open string with no capo. **x** means skip the string.
 - Click **메트로놈 시작 (Start Metronome)** and set a tempo from 40 to 240 BPM. The 4/4 metronome accents the first beat. Starting the microphone mutes the click, and the beat indicators keep moving. Use headphones if you turn the click back on while recording.
+
+### Separating a song and creating tablature
+
+1. Open **음원 분리 (Stem Separation)** and select or drop a WAV, MP3, M4A, or FLAC file up to eight minutes long. **링크에서 가져오기 (Import Link)** accepts accessible public YouTube videos.
+2. Install Python 3.10–3.13 and FFmpeg, then click **분리 엔진 설치 (Install Separation Engine)**. With Homebrew use `brew install python@3.12 ffmpeg`. YouTube import also needs `brew install yt-dlp deno`. The runtime and models take about 1 GB.
+3. **악기별 (By Instrument)** estimates vocals, drums, keys, bass, acoustic guitar, and electric guitar and displays tracks with evidence of activity. Distinct electric guitar stereo locations can yield up to three tracks. **빠르게 (Fast)** combines guitars and uses piano-focused keys extraction.
+4. Listen to or export the checked tracks. Switch to **원본 (Original)** to hear the original mix. Playback speed can be reduced for practice.
+5. **타브 만들기 (Create Tab)** arranges guitar and bass notes into measures with rhythmic values and fret positions. The score follows playback, and clicking a measure or note seeks the audio. The editor supports adding, deleting, moving, and changing notes, adjusting the beat offset, and marking slides. Saved JSON can be reopened from the same track's tab view.
+6. A standard staff appears above the tab in systems. **PDF 저장 (Save PDF)** exports the current score to A4 pages. **트랙 목록 (Track List)** returns to the separated tracks.
+7. **프로젝트 저장 (Save Project)** stores the source audio, stems, edited scores, and playback state in a portable `.fretflow` file. Open it with **프로젝트 열기 (Open Project)** on either platform to resume.
+
+Separation runs locally. Electric guitars at the same stereo position can remain grouped. Similar keyboard and guitar timbres may cause spill or missed notes. Dense chords, nonstandard tunings, and tempo changes can require manual editing.
 
 ### Trying it with a guitar
 
@@ -67,7 +87,6 @@ The app interface uses Korean labels. The labels below match the buttons in the 
 - **Next-chord suggestions.** Free recommendations use up to eight recent chords, shared notes, pitch movement, standard fingering movement, and recent repetition. Three cards suggest a smooth continuation, a change in color, and an unexpected turn, with a reason for each.
 - **Optional key lock.** Choose from 24 major and minor keys. The easy fingering filter can further narrow the list.
 - **Fingering and practice tools.** Diagrams show frets, finger numbers, barres, open strings, and muted strings. The app also includes a searchable chord library, a history of the last 16 chords, a chroma display, and reference audio.
-- **TCP monitoring.** View connection status, byte counts, response times, and message logs, or reconnect to the local server.
 
 ## How TCP is used
 
@@ -78,12 +97,12 @@ Microphone or demo PCM
                   Float32 PCM           │ FFT and chord analysis
     ←─────────────────── TCP ───────────┘
                   JSON result
-    └── Chord, suggestions, fingering, and TCP metrics
+    └── Chord, suggestions, and fingering
 ```
 
 The SwiftUI app uses Apple's Network framework to connect directly to a local TCP listener. It sends binary PCM audio and receives JSON analysis results over the same connection. The application uses TCP for its backend transport.
 
-TCP delivers an ordered byte stream. FretFlow adds a four-byte length prefix so the receiver can reconstruct messages that arrive in parts and separate messages that arrive together. To demonstrate this in the app, start the demo and open **TCP 모니터 (TCP Monitor)**. Match an outgoing PCM request with its incoming analysis result using the sequence number. For the frame format and packet capture steps, see [the protocol notes (Korean)](docs/PROTOCOL.md).
+TCP delivers an ordered byte stream. FretFlow adds a four-byte length prefix so the receiver can reconstruct messages that arrive in parts and separate messages that arrive together. The stand-alone TCP integration check exercises these cases. Stem separation runs in a local Python process. See [the protocol notes (Korean)](docs/PROTOCOL.md).
 
 ## Running the checks
 
@@ -93,19 +112,19 @@ swift run FretCoreChecks
 python3 scripts/test_tcp.py
 ```
 
-The Swift checks cover the analyzer, chord data, recommendations, and TCP framing. The Python 3 integration test starts a separate server and sends synthesized audio over real TCP sockets. It also checks split and combined messages and malformed input. Python is only needed for this integration test.
+The Swift checks cover the analyzer, chord data, recommendations, tab transcription, and TCP framing. The Python 3 integration test starts a separate server and sends synthesized audio over real TCP sockets. It also checks split and combined messages and malformed input.
 
-The v0.3.1 checks passed with all 96 supported chords on synthesized input. Real-guitar results depend on the instrument, room, microphone, and playing style. See [validation results (Korean)](docs/VALIDATION.md) and [the guitar test worksheet (Korean)](docs/TESTING.md).
+Real-guitar results depend on the instrument, room, microphone, and playing style. See [validation results (Korean)](docs/VALIDATION.md), [the recorded guitar accuracy report](docs/ACCURACY.en.md), and [the guitar test worksheet (Korean)](docs/TESTING.md).
 
 ## Project layout
 
 | Path | Contents |
 | --- | --- |
-| [Sources/FretCore](Sources/FretCore) | Chord data, recommendations, FFT analysis, TCP framing, and audio fixtures |
+| [Sources/FretCore](Sources/FretCore) | Chord data, recommendations, FFT analysis, tablature, and TCP framing |
 | [Sources/FretServer](Sources/FretServer) | Local TCP server executable |
 | [Sources/FretFlow](Sources/FretFlow) | SwiftUI app, microphone capture, TCP client, and server lifecycle |
 | [Tests/FretCoreTests](Tests/FretCoreTests) | Automated Swift checks |
-| [scripts](scripts) | App packaging, icon generation, and TCP integration checks |
+| [scripts](scripts) | App packaging, separation setup and worker, and TCP integration checks |
 | [docs](docs) | Protocol, testing, validation, and development notes in Korean |
 
 ## Current limitations
@@ -114,9 +133,13 @@ Recognition uses signal processing and chord templates. Noise, fast changes, arp
 
 ## How agentic AI was used
 
-The project creator chose the idea and the macOS platform. Codex helped design the app and TCP protocol, implement the code, run automated checks, fix issues, and package the app. The running app uses local signal processing and musical rules. See [the development log (Korean)](docs/AGENTIC_AI.md).
+The project creator chose the idea and the macOS platform. Codex helped design the app and TCP protocol, implement the code, run automated checks, fix issues, and package the app. The running app uses local signal processing, musical rules, and downloaded separation models. See [the development log (Korean)](docs/AGENTIC_AI.md).
 
 ## References
+
+- [Demucs](https://github.com/facebookresearch/demucs)
+- [Mega-53 RoFormer model](https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/tag/v1.0.21)
+- [Mega-53 electric and acoustic guitar weights](https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/tree/0677941f9cdfd891a6bc3336229244e197035327/v1)
 
 - [Apple Network framework](https://developer.apple.com/documentation/network)
 - [Apple NWListener](https://developer.apple.com/documentation/network/nwlistener)

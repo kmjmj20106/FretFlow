@@ -189,7 +189,7 @@ public struct MusicalKey: Hashable, Identifiable, Sendable, CaseIterable {
 }
 
 public enum RecommendationRole: String, CaseIterable, Sendable {
-    case smooth = "자연스럽게 이어가기", color = "색채 더하기", explore = "의외의 전개"
+    case smooth = "기본 진행", color = "코드 변형", explore = "대안 진행"
 }
 
 public struct KeyHypothesis: Sendable {
@@ -322,16 +322,16 @@ public enum Harmony {
                 let a = score($0, role: role), b = score($1, role: role)
                 return a == b ? $0.chord.id < $1.chord.id : a > b
             }).first else { continue }
-            let shared = best.common.map { ChordLibrary.pitchNames[$0] }.joined(separator: "·")
-            let connection = shared.isEmpty ? "가까운 음으로 이동해요." : "\(shared)음을 유지하며 연결해요."
+            let shared = best.common.map { ChordLibrary.pitchNames[$0] }.joined(separator: " · ")
+            let connection = shared.isEmpty ? "공통음 없음" : "공통음 \(shared)"
             let reason: String
             switch role {
             case .smooth:
-                reason = best.cadence >= 1.8 ? "앞 코드의 긴장을 풀며 이어가요. " + connection : "최근 흐름과 음의 가까운 이동을 참고했어요. " + connection
+                reason = best.cadence >= 1.8 ? "화성 해소 · \(connection)" : connection
             case .color:
-                reason = best.chord.root == previous.root ? "같은 근음에 \(best.chord.quality.label) 색채를 더해요." : "공통음을 남기고 화음의 색을 바꿔요. " + connection
+                reason = best.chord.root == previous.root ? "근음 유지 · \(best.chord.quality.label)" : connection
             case .explore:
-                reason = key == nil && best.fit < 0.8 ? "추정 조성 밖의 음으로 분위기를 전환해요. " + connection : "다른 화음으로 전개를 넓혀봐요. " + connection
+                reason = key == nil && best.fit < 0.8 ? "추정 키 밖의 음 포함 · \(connection)" : connection
             }
             chosen.append(Recommendation(chord: best.chord, reason: reason, role: role))
         }

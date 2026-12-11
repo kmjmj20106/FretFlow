@@ -7,6 +7,7 @@ final class PracticeTests {
             ("C", 2, "D"), ("G", 2, "A"), ("Am", 2, "Bm"), ("D", 3, "F"),
             ("E", 1, "F"), ("Em", 4, "Abm"), ("Cadd9", 2, "Dadd9"),
             ("Asus2", 1, "Bbsus2"), ("Cmaj7", 3, "Ebmaj7"), ("C", 12, "C"),
+            ("Gmaj7", 7, "Dmaj7"), ("Gmaj7", 12, "Gmaj7"),
         ]
         let detector = ChordDetector()
         for (name, fret, sounding) in fixtures {

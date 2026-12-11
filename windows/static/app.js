@@ -1,0 +1,347 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const token = document.querySelector('meta[name=fretflow-token]').content;
+const labels = {bass:"베이스",guitar:"기타", "electric-guitar":"일렉기타", "acoustic-guitar":"통기타", keys:"건반", vocals:"보컬", drums:"드럼"};
+const fretted = id => id === "bass" || id.includes("guitar");
+const name = id => labels[id] || id.replace("electric-guitar-", "일렉기타 ");
+const lengths = [1,2,3,4,6,8,12,16];
+const rhythms = ["16분","8분","점8분","4분","점4분","2분","점2분","온음"];
+const names = {bass:["E","A","D","G"],guitar:["E","A","D","G","B","e"]};
+const tuning = {bass:[28,33,38,43],guitar:[40,45,50,55,59,64]};
+let project = null, busy = false, serial = -1, pending = "", selected = null;
+let players = [], playhead = 0, moving = false, clockFrame = 0, lastSystem = -1;
+let selectedString = 0;
+
+function link(id) { return "/audio/" + id + "?v=" + serial; }
+function status(text) { $("status").textContent = text; }
+function projectScore() { return project?.scores[project.activeTab]; }
+function fileName(title, suffix) { return title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 120) + suffix; }
+function download(url, filename) {
+    const anchor = document.createElement("a");
+    anchor.href = url; anchor.download = filename; anchor.click();
+}
+
+async function request(op, data, filename) {
+    if (busy) return;
+    if (op !== "save") pause();
+    pending = op;
+    busy = true; buttons(); status("작업 중");
+    const headers = {"X-FretFlow-Token":token};
+    if (filename) headers["X-FretFlow-Name"] = encodeURIComponent(filename);
+    else headers["Content-Type"] = "application/json";
+    try {
+        const response = await fetch("/" + op, {method:"POST",headers,body:filename ? data : JSON.stringify(data)});
+        if (!response.ok) throw Error("작업을 시작할 수 없어요. 파일 크기와 입력값을 확인하세요.");
+        refresh();
+    } catch (error) {
+        busy = false; pending = ""; status(error.message); buttons();
+    }
+}
+let reading = false;
+async function refresh() {
+    if (reading) return;
+    reading = true;
+    try {
+        const state = await (await fetch("/state")).json();
+        if (state.busy) { busy = true; status(state.message + (state.progress ? " · " + Math.floor(state.progress*100) + "%" : "")); }
+        else {
+            if (state.serial !== serial) {
+                serial = state.serial;
+                if (pending !== "save") {
+                    project = state.project;
+                    playhead = project?.playhead || 0;
+                    selected = null;
+                    render();
+                }
+                if (pending === "save" && state.download) download("/download?v=" + serial, fileName(project.title, ".fretflow"));
+                status(state.project ? state.project.title : "");
+                pending = "";
+            }
+            if (state.error) { status(state.error); pending = ""; }
+            busy = false;
+        }
+        buttons();
+    } catch { status("FretFlow 로컬 앱과 연결이 끊겼어요."); }
+    finally { reading = false; }
+}
+
+function buttons() {
+    document.querySelectorAll(".toolbar button,.toolbar input,.toolbar select").forEach(control => control.disabled = busy);
+    $("save").disabled = busy || !project;
+    $("separate").disabled = busy || !project;
+    $("play").disabled = !project || (!project.playOriginal && !project.selectedTracks.length);
+}
+function render() {
+    updateTransport();
+    if (!project) return;
+    $("mode").value = project.mode || "detailed";
+    const tracks = $("tracks");
+    tracks.replaceChildren();
+    for (const id of project.tracks) {
+        const row = document.createElement("div");
+        row.className = "track";
+        const label = document.createElement("label");
+        const check = document.createElement("input");
+        check.type = "checkbox"; check.checked = project.selectedTracks.includes(id);
+        check.onchange = () => {
+            const wasPlaying = moving;
+            if (!project.playOriginal) pause();
+            project.selectedTracks = project.selectedTracks.filter(value => value !== id);
+            if (check.checked) project.selectedTracks.push(id);
+            buttons();
+            if (wasPlaying && !project.playOriginal) play();
+        };
+        label.append(check, " " + name(id));
+        row.append(label);
+        if (fretted(id)) {
+            const tab = document.createElement("button");
+            tab.textContent = project.scores[id] ? "타브 열기" : "타브 만들기";
+            tab.onclick = () => {
+                if (!project.scores[id]) request("transcribe",{id});
+                else { project.activeTab = id; selected = null; renderScore(); }
+            };
+            row.append(tab);
+        }
+        const wav = document.createElement("a");
+        wav.href = link(id); wav.download = fileName(project.title, "-" + id + ".wav"); wav.textContent = "WAV";
+        row.append(wav);
+        tracks.append(row);
+    }
+    renderScore();
+}
+
+function updateTransport() {
+    if (!project) return;
+    $("speed").value = String(project.speed);
+    $("source").value = project.playOriginal ? "original" : "tracks";
+    $("seek").max = project.duration;
+    $("seek").value = playhead;
+    $("clock").value = format(playhead) + " / " + format(project.duration);
+}
+function format(t) { const n = Math.floor(t); return Math.floor(n/60) + ":" + String(n%60).padStart(2,"0"); }
+function timing(score) { return 15 / score.bpm; }
+function tick() { const score = projectScore(); return score ? Math.max(0, Math.floor((playhead-score.offset)/timing(score))) : 0; }
+
+function pause() {
+    moving = false;
+    cancelAnimationFrame(clockFrame);
+    players.forEach(audio => { audio.pause(); audio.removeAttribute("src"); audio.load(); });
+    players = [];
+    $("play").textContent = "재생";
+}
+async function play() {
+    if (!project || moving) return;
+    const ids = project.playOriginal ? ["source"] : project.selectedTracks;
+    if (!ids.length) return;
+    if (playhead > project.duration - .02) playhead = 0;
+    moving = true;
+    $("play").textContent = "일시정지";
+    const group = ids.map(id => new Audio(link(id)));
+    players = group;
+    try {
+        await Promise.all(group.map(audio => new Promise((resolve,reject) => {
+            audio.addEventListener("loadedmetadata",resolve,{once:true});
+            audio.addEventListener("error",reject,{once:true});
+        })));
+        if (players !== group) return;
+        for (const audio of group) {
+            audio.currentTime = playhead;
+            audio.volume = 1 / Math.sqrt(group.length);
+            audio.playbackRate = project.speed;
+        }
+        await Promise.all(group.map(audio => audio.play()));
+        const advance = () => {
+            if (players !== group) return;
+            if (group[0].ended) { pause(); playhead = project.duration; sync(); return; }
+            playhead = group[0].currentTime;
+            for (const other of group.slice(1)) if (Math.abs(other.currentTime-playhead)>.060) other.currentTime=playhead;
+            sync();
+            clockFrame = requestAnimationFrame(advance);
+        };
+        advance();
+    } catch {
+        if (players === group) { pause(); status("오디오를 재생할 수 없어요."); }
+    }
+}
+function seek(t) {
+    playhead = Math.max(0, Math.min(project.duration, t));
+    for (const audio of players) if (audio.readyState) audio.currentTime = playhead;
+    sync(true);
+}
+
+function svg(tag, attrs={}, content="") {
+    const el = document.createElementNS("http://www.w3.org/2000/svg",tag);
+    for (const [key,value] of Object.entries(attrs)) el.setAttribute(key,value);
+    if (content) el.textContent = content;
+    return el;
+}
+function measure(score, bar, notes, first) {
+    const view = svg("svg",{viewBox:"0 0 214 133","data-bar":bar});
+    const start = first ? 30 : 0, ticks = score.beatsPerBar*4;
+    const step = (212-start)/ticks, pos = t=>start+(t+.5)*step;
+    const line = (x1,y1,x2,y2,color="#2b2b2b",stroke=".9") =>
+        view.append(svg("line",{x1,y1,x2,y2,stroke:color,"stroke-width":stroke}));
+    const text = (x,y,content,size=10) =>
+        view.append(svg("text",{x,y,"font-size":size,"text-anchor":"middle","font-family":"Georgia, serif"},content));
+    const strings = names[score.instrument], bottom = 82+(strings.length-1)*7;
+    const cursor = svg("rect",{class:"cursor",x:start,y:11,width:2,height:bottom-5,visibility:"hidden"});
+    view.append(cursor);
+    for(let i=0;i<5;i++) line(0,27+i*6,214,27+i*6);
+    for(let i=0;i<strings.length;i++) line(0,82+i*7,214,82+i*7);
+    line(213,27,213,51); line(213,82,213,bottom);
+    if(first) {
+        line(0,27,0,bottom);
+        text(8,17,String(bar+1),9);
+        text(11,49,score.instrument==="bass"?"𝄢":"𝄞",27);
+        if(bar===0) { text(23,37,String(score.beatsPerBar),12); text(23,48,"4",12); }
+        ["T","A","B"].forEach((letter,index)=>text(8,84+index*7,letter,8));
+    }
+    let previous = [];
+    for(const note of notes) {
+        const local=note.tick%ticks, x=pos(local);
+        const target = svg("g",{role:"button",tabindex:"0","aria-label":"마디 "+(bar+1)+" 음표",
+                                class:note.id===selected?"selected":""});
+        target.append(svg("rect",{x:x-step*.45,y:12,width:step*.9,height:bottom+10,fill:"transparent"}));
+        const pick = () => { selected = note.id; selectedString = Math.max(0,note.frets.findIndex(f=>f!==null));
+            seek(score.offset+note.tick*timing(score)); renderScore(); };
+        target.addEventListener("click",pick);
+        target.addEventListener("keydown",ev=>{if(ev.key==="Enter")pick();});
+        if(note.chord) text(x,13,note.chord,10);
+        const ys = [];
+        note.frets.forEach((fret,string)=>{
+            if(fret===null)return;
+            const row=82+(strings.length-1-string)*7;
+            const midi=tuning[score.instrument][string]+fret+12, pc=midi%12;
+            const diatonic=[0,0,1,1,2,3,3,4,4,5,5,6];
+            const base=score.instrument==="bass"?18:30;
+            const staff=(Math.floor(midi/12)-1)*7+diatonic[pc]-base;
+            const y=Math.max(17,Math.min(68,51-staff*3));
+            ys.push(y);
+            if(note.slide&&previous[string]) line(previous[string].x+4,row+3,x-4,row-3,"#171717","1.1");
+            previous[string]={x,fret};
+            target.append(svg("rect",{x:x-5,y:row-4,width:10,height:8,fill:"#fffffc"}));
+            target.append(svg("text",{x,y:row+2.7,"font-size":9.2,"text-anchor":"middle"},String(fret)));
+            if(staff<0 || staff>8) line(x-4,y,x+4,y);
+            if([1,3,6,8,10].includes(pc)) text(x-6,y+2.5,"♯",8);
+            target.append(svg("ellipse",{cx:x,cy:y,rx:3,ry:2,fill:note.length>=8?"#fffffc":"black",stroke:"black"}));
+        });
+        if(ys.length&&note.length<16) {
+            const low=Math.max(...ys), high=Math.min(...ys);
+            line(x+2,low,x+2,high-11);
+            if(note.length<=3) line(x+2,high-11,x+6,high-7,"black","1.5");
+            if(note.length===1) line(x+2,high-8,x+6,high-4,"black","1.4");
+        }
+        view.append(target);
+    }
+    if(!notes.length) { line(102,36,111,36,"black","3"); }
+    view.addEventListener("click",ev=>{
+        if(ev.target.closest('[role="button"]'))return;
+        const r=view.getBoundingClientRect(), c=(ev.clientX-r.left)*214/r.width;
+        seek(score.offset+(bar*ticks+Math.min(ticks-1,Math.max(0,Math.trunc((c-start)/step))))*timing(score));
+    });
+    return view;
+}
+function renderScore() {
+    const sheet=$("sheet"), score=projectScore();
+    $("score-controls").hidden=!score;
+    sheet.replaceChildren();
+    if(!score) { const p=document.createElement("p"); p.textContent="기타 또는 베이스 타브를 열면 악보가 이곳에 표시돼요."; sheet.append(p); return; }
+    const title=document.createElement("h1"); title.textContent=project.title;
+    const meta=document.createElement("p"); meta.className="meta";
+    meta.textContent=name(project.activeTab)+" 타브 · "+score.bpm+" BPM · "+score.beatsPerBar+"/4";
+    sheet.append(title,meta);
+    $("tempo").value=score.bpm;
+    const ticks=score.beatsPerBar*4, perSystem=score.beatsPerBar>4?3:4;
+    const groups=new Map();
+    let end=Math.ceil((score.duration-score.offset)/timing(score));
+    score.notes.sort((a,b)=>a.tick-b.tick);
+    for(const note of score.notes){
+        const index=Math.floor(note.tick/ticks);
+        if(!groups.has(index))groups.set(index,[]);
+        groups.get(index).push(note);
+        end=Math.max(end,note.tick+note.length);
+    }
+    const bars=Math.max(1,Math.ceil(end/ticks));
+    for(let bar=0;bar<bars;bar+=perSystem) {
+        const system=document.createElement("div"); system.className="system";
+        for(let local=0;local<perSystem;local++){
+            const index=bar+local;
+            system.append(index<bars?measure(score,index,groups.get(index)||[],local===0):svg("svg",{viewBox:"0 0 214 133"}));
+        }
+        sheet.append(system);
+    }
+    updateEditor();
+    lastSystem=-1;
+    sync();
+}
+function sync(jump=false) {
+    if(!project)return;
+    $("seek").value=playhead;
+    $("clock").value=format(playhead)+" / "+format(project.duration);
+    const score=projectScore();
+    if(!score)return;
+    const ticks=score.beatsPerBar*4, measured=tick(), bar=Math.floor(measured/ticks);
+    const old=$("sheet").querySelector('.cursor[visibility="visible"]');
+    if(old)old.setAttribute("visibility","hidden");
+    const current=$("sheet").querySelector('[data-bar="'+bar+'"]');
+    if(!current)return;
+    const start=bar%(score.beatsPerBar>4?3:4)===0?30:0;
+    const cursor=current.querySelector(".cursor");
+    cursor.setAttribute("x",start+(measured%ticks)*(212-start)/ticks);
+    cursor.setAttribute("visibility","visible");
+    const system=Math.floor(bar/(score.beatsPerBar>4?3:4));
+    if(system!==lastSystem&&(jump||moving&&$("follow").checked)){
+        const owner=$("sheet"), row=current.parentElement;
+        owner.scrollTop+=row.getBoundingClientRect().top-owner.getBoundingClientRect().top-14;
+    }
+    lastSystem=system;
+}
+function updateEditor(){
+    const score=projectScore(), note=score?.notes.find(n=>n.id===selected);
+    $("note-controls").hidden=!note;
+    if(!note)return;
+    const options=names[score.instrument].map((n,i)=>new Option(n,i));
+    $("string").replaceChildren(...options);
+    $("string").value=String(selectedString);
+    $("length").replaceChildren(...lengths.map((n,i)=>new Option(rhythms[i],n)));
+    $("length").value=String(note.length);
+    $("fret").value=note.frets[selectedString]??0;
+    $("slide").checked=Boolean(note.slide);
+}
+function edit(action) {
+    const score=projectScore(), note=score?.notes.find(n=>n.id===selected);
+    if(note){action(note,score);renderScore();}
+}
+$("audio-file").onchange=e=>{const f=e.target.files[0];if(f)request("audio",f,f.name);e.target.value="";};
+$("project-file").onchange=e=>{const f=e.target.files[0];if(f)request("project",f,f.name);e.target.value="";};
+$("youtube").onsubmit=e=>{e.preventDefault();request("youtube",{url:$("youtube-url").value});};
+$("separate").onclick=()=>request("separate",{mode:$("mode").value});
+$("save").onclick=()=>request("save",{...project,playhead});
+$("play").onclick=()=>moving?pause():play();
+$("seek").oninput=e=>seek(Number(e.target.value));
+$("speed").onchange=e=>{project.speed=Number(e.target.value);players.forEach(a=>a.playbackRate=project.speed);};
+$("source").onchange=e=>{const was=moving;pause();project.playOriginal=e.target.value==="original";buttons();if(was)play();};
+$("print").onclick=()=>window.print();
+$("add").onclick=()=>{
+    const score=projectScore(), frets=Array(names[score.instrument].length).fill(null);
+    frets[0]=0;selected=crypto.randomUUID();selectedString=0;
+    score.notes.push({id:selected,tick:tick(),length:4,frets,slide:false});renderScore();
+};
+$("delete").onclick=()=>{const score=projectScore();score.notes=score.notes.filter(n=>n.id!==selected);selected=null;renderScore();};
+$("prev").onclick=()=>edit(n=>n.tick=Math.max(0,n.tick-1));
+$("next").onclick=()=>edit(n=>n.tick=Math.min(16000,n.tick+1));
+$("slide").onchange=e=>edit(n=>n.slide=e.target.checked);
+$("length").onchange=e=>edit(n=>n.length=Number(e.target.value));
+$("string").onchange=e=>{ selectedString=Number(e.target.value);updateEditor(); };
+$("fret").onchange=e=>edit(n=>{n.chord=null;n.frets[selectedString]=Math.max(0,Math.min(24,Math.trunc(Number(e.target.value))));});
+$("tempo").onchange=e=>{
+    const score=projectScore(), bpm=Math.max(35,Math.min(300,Number(e.target.value))), ratio=bpm/score.bpm;
+    for(const note of score.notes){
+        note.tick=Math.round(note.tick*ratio);
+        note.length=lengths.reduce((a,b)=>Math.abs(a-note.length*ratio)<Math.abs(b-note.length*ratio)?a:b);
+    }
+    score.bpm=bpm;score.tempoDetected=false;renderScore();
+};
+buttons();
+refresh();
+setInterval(refresh,450);

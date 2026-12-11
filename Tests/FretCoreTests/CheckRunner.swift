@@ -23,6 +23,7 @@ func expectThrows<T>(_ expression: @autoclosure () throws -> T, file: StaticStri
     static func main() {
         let detection = DetectionTests(), protocolChecks = ProtocolTests(), music = MusicTests(), tuner = TunerTests()
         let practice = PracticeTests()
+        let tab = TabTranscriptionTests()
         let checks: [(String, () throws -> Void)] = [
             ("96 supported synthetic voicings", detection.testAllSupportedVoicings),
             ("original 10-chord regression", detection.testOriginalTenWithIndependentVoicings),
@@ -33,10 +34,14 @@ func expectThrows<T>(_ expression: @autoclosure () throws -> T, file: StaticStri
             ("malformed audio", detection.testMalformedAudioDoesNotCrash),
             ("live microphone windows / rapid chord changes", detection.testLiveAnalysis),
             ("E vs. Eadd9 with strong B overtones", detection.testAddedNinthNeedsIndependentEvidence),
+            ("basic chords vs. false sevenths under strong overtones", detection.testOvertonesDoNotCreateSevenths),
             ("tuner: six strings, sharp/flat offsets, and octave separation", tuner.testStandardStrings),
             ("tuner: microphone windows and unreliable inputs", tuner.testLiveInput),
             ("capo: sounding chords, relative tabs, and easy shapes", practice.testCapo),
             ("metronome: beat spacing and bar loop", practice.testMetronome),
+            ("tablature: bass and guitar pitches, timing, and frets", tab.testBassAndGuitarRiffs),
+            ("tablature: guitar chord shapes and silence", tab.testGuitarChordShapesAndSilence),
+            ("tablature: BPM grid, editable JSON, and guitar/bass slides", tab.testRhythmAndSlides),
             ("TCP fragmentation / coalescing", protocolChecks.testFragmentationAndCoalescing),
             ("partial second frame", protocolChecks.testPartialSecondFrameWaitsForMoreData),
             ("TCP length bounds", protocolChecks.testLengthValidation),

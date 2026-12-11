@@ -67,13 +67,15 @@ final class DetectionTests {
     func testAddedNinthNeedsIndependentEvidence() {
         let rate = LiveAudioWindows.sampleRate
 
-        func pluckedChord(_ midiNotes: [Int], ninthGain: Double, frames: Int) -> [Float] {
+        func pluckedChord(_ midiNotes: [Int], ninthGain: Double, frames: Int, attenuateLowB: Bool) -> [Float] {
             var samples = [Float](repeating: 0, count: frames)
             for (string, midi) in midiNotes.enumerated() {
                 let frequency = 440 * pow(2, Double(midi - 69) / 12)
                 let pitch = midi % 12
                 let thirdHarmonic = pitch == 11 ? 0.70 : 0.18
-                let partials = [1.0, 0.31, thirdHarmonic, 0.10, 0.08, thirdHarmonic * 0.50, 0.05, 0.045, 0.04]
+                let partials = attenuateLowB && midi == 47
+                    ? [0.25, 0.60, 0.56, 0.25, 0.08, 0.40, 0.05, 0.045, 0.04]
+                    : [1.0, 0.31, thirdHarmonic, 0.10, 0.08, thirdHarmonic * 0.50, 0.05, 0.045, 0.04]
                 let gain = pitch == 6 ? ninthGain : 1
                 for index in samples.indices {
                     let time = Double(index) / Double(rate) - Double(string) * 0.006
@@ -94,10 +96,13 @@ final class DetectionTests {
             ("Eadd9", [40, 47, 52, 56, 59, 66], 1),
         ]
         for frames in [LiveAudioWindows.sampleCount, 16_384] {
-            for fixture in fixtures {
-                let samples = pluckedChord(fixture.notes, ninthGain: fixture.ninthGain, frames: frames)
-                let result = detector.analyze(samples: samples, sampleRate: rate)
-                expectEqual(result.chord, fixture.id, "\(frames) samples, notes \(fixture.notes): \(result.candidates)")
+            for attenuateLowB in [false, true] {
+                for fixture in fixtures {
+                    let samples = pluckedChord(fixture.notes, ninthGain: fixture.ninthGain, frames: frames,
+                                               attenuateLowB: attenuateLowB)
+                    let result = detector.analyze(samples: samples, sampleRate: rate)
+                    expectEqual(result.chord, fixture.id, "\(frames) samples, notes \(fixture.notes), attenuated low B: \(attenuateLowB): \(result.candidates)")
+                }
             }
         }
     }
@@ -145,6 +150,38 @@ final class DetectionTests {
                 let delay = Double(result.frame - index * samplesPerChord) / Double(inputRate)
                 expect((0...0.50).contains(delay), "\(result.chord) delay \(delay)s at \(inputRate) Hz")
             }
+        }
+    }
+
+    func testOvertonesDoNotCreateSevenths() {
+        let rate = LiveAudioWindows.sampleRate
+        let count = LiveAudioWindows.sampleCount
+        let cBrightness: [Int: (gain: Double, harmonic: Double)] = [
+            52: (0.65, 1.15), 64: (0.85, 0.80), 55: (0.65, 0.50)
+        ]
+        let dBrightness: [Int: (gain: Double, harmonic: Double)] = [65: (0.85, 1.30)]
+        let fixtures = [("C", 0, "C", cBrightness), ("Cmaj7", 0, "Cmaj7", cBrightness),
+                        ("Dm", 0, "Dm", dBrightness), ("Dm7", 0, "Dm7", dBrightness),
+                        ("C", 3, "Eb", cBrightness)]
+        for (shape, capo, expected, brightness) in fixtures {
+            var samples = [Float](repeating: 0, count: count)
+            let notes = ChordLibrary.chord(shape)!.midiNotes
+            for (string, note) in notes.enumerated() {
+                let frequency = 440 * pow(2, Double(note + capo - 69) / 12)
+                let (gain, third) = brightness[note] ?? (1, 0.17)
+                let partials = [1.0, 0.25, third, 0.10, 0.08, third * 0.5]
+                for frame in samples.indices {
+                    let time = Double(frame) / Double(rate) - Double(string) * 0.006
+                    guard time >= 0 else { continue }
+                    let phase = 2 * Double.pi * frequency * time
+                    let value = partials.enumerated().reduce(0.0) { sum, partial in
+                        sum + partial.element * sin(phase * Double(partial.offset + 1))
+                    }
+                    samples[frame] += Float(gain * 0.06 * value * min(1, time / 0.004) * exp(-2 * time))
+                }
+            }
+            let result = detector.analyze(samples: samples, sampleRate: rate)
+            expectEqual(result.chord, expected, "\(shape) at capo \(capo): \(result.candidates)")
         }
     }
 }

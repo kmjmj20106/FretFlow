@@ -2,46 +2,52 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="fretflow-token" content="__TOKEN__">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="브라우저에서 기타와 베이스를 분리하고 타브를 편집하는 FretFlow.">
 <title>FretFlow</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="/style.css">
-<script src="/app.js" defer></script>
+<script type="module" src="/app.js"></script>
 </head>
 <body>
-<header class="app-header"><strong>FretFlow</strong><span>음원 분리 · 타브</span></header>
-<main>
-<section class="toolbar" aria-label="열기와 저장">
-  <label class="button">음원 열기<input id="audio-file" type="file" accept="audio/*,.flac" hidden></label>
-  <label class="button">프로젝트 열기<input id="project-file" type="file" accept=".fretflow" hidden></label>
+<header class="app-header">
+    <div><strong>FretFlow</strong><span>음원 분리 · 타브</span></div>
+    <a class="desktop-link" href="https://github.com/kmjmj20106/FretFlow/releases/latest/download/FretFlow-macOS-arm64.zip">기타 코드 인식 · Mac 앱 다운로드</a>
+</header>
+<main id="drop-zone">
+<section class="toolbar" aria-label="음원과 프로젝트">
+  <label class="button file-button">음원 열기<input id="audio-file" type="file" accept="audio/*,.flac"></label>
+  <label class="button file-button">프로젝트 열기<input id="project-file" type="file" accept=".fretflow"></label>
   <button id="save">프로젝트 저장</button>
-  <form id="youtube"><input id="youtube-url" type="url" placeholder="YouTube 링크" required><button>가져오기</button></form>
-  <select id="mode" aria-label="분리 모드"><option value="detailed">악기별</option><option value="fast">빠르게</option></select>
   <button class="primary" id="separate">분리 시작</button>
+  <button id="cancel" hidden>취소</button>
+  <small>최대 8분 · 오디오는 이 기기에서 처리</small>
 </section>
-<p id="status" role="status"></p>
+<div class="status-line"><span id="status" role="status"></span><progress id="progress" max="1" hidden></progress></div>
 <div class="workspace">
   <aside>
     <h2>트랙</h2>
     <div id="tracks"></div>
+    <footer id="version"></footer>
   </aside>
-  <section class="score-workspace">
+  <section class="score-workspace" aria-label="악보 및 재생">
     <div class="transport">
       <button class="primary" id="play">재생</button>
       <select id="source" aria-label="재생 소스"><option value="original">원본</option><option value="tracks">선택 트랙</option></select>
       <input id="seek" type="range" step="0.01" min="0" max="1" value="0" aria-label="재생 위치">
       <output id="clock">0:00</output>
-      <select id="speed" aria-label="재생 속도"><option value="1">1×</option><option value=".75">0.75×</option><option value=".5">0.5×</option></select>
+      <select id="speed" aria-label="재생 속도"><option value="1">1×</option><option value="0.75">0.75×</option><option value="0.5">0.5×</option></select>
     </div>
     <div id="score-controls" hidden>
       <label>BPM <input id="tempo" type="number" min="35" max="300" step=".1"></label>
+      <label>싱크(초) <input id="offset" type="number" min="-3" max="3" step=".01"></label>
       <label><input id="follow" type="checkbox" checked> 재생 따라가기</label>
       <button id="print">PDF 저장</button><button id="add">음표 추가</button>
       <span id="note-controls" hidden><label>줄 <select id="string"></select></label><label>프렛 <input id="fret" type="number" min="0" max="24" value="0"></label>
       <label>길이 <select id="length"></select></label><label><input id="slide" type="checkbox"> 슬라이드</label>
       <button id="prev">−16분</button><button id="next">+16분</button><button id="delete">삭제</button></span>
     </div>
-    <div id="sheet" class="sheet"><p>음원을 열고 분리한 뒤 기타 또는 베이스 타브를 만드세요.</p></div>
+    <div id="sheet" class="sheet"><p>음원을 열거나 여기에 끌어놓으세요.</p></div>
   </section>
 </div>
 </main>

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FretFlow 프로젝트를 macOS와 Windows에서 같은 형식으로 읽고 쓴다."""
+"""FretFlow 프로젝트를 macOS 앱과 웹에서 같은 형식으로 읽고 쓴다."""
 import argparse
 import json
 import math

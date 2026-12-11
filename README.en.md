@@ -2,11 +2,34 @@
 
 [한국어](README.md)
 
-**Live guitar tools on macOS, with stem separation and tablature on macOS and Windows.**
+**Live guitar tools on macOS, with stem separation and tablature on the web and macOS.**
+
+[Open the web app](https://fretflow-web.vercel.app) · [Download for macOS](https://github.com/kmjmj20106/FretFlow/releases/latest)
 
 Use the practice studio to identify chords, find playable fingerings, and try the next chord. Open an audio file to isolate guitar and bass parts, listen to each track, and transcribe it to tablature. Audio processing runs locally and requires no API key.
 
-## Installation
+## Using the web app
+
+1. [Open FretFlow](https://fretflow-web.vercel.app) and select an audio file up to eight minutes long. Support for WAV, MP3, M4A and FLAC depends on the browser.
+2. Click **분리 시작 (Separate)**. The web model estimates guitar, bass, vocals, drums and piano. Acoustic and electric guitars share one stem. The first run downloads a 136 MB model.
+3. Click **타브 만들기 (Create Tab)** on a guitar or bass track. Edit notes, frets and tempo, and follow the score as the source or selected tracks play.
+4. Click **PDF 저장 (Save PDF)** and select **Save as PDF** in the print dialog. **프로젝트 저장 (Save Project)** downloads a `.fretflow` file with the source audio, stems, edits and playback position. Reopen it with **프로젝트 열기 (Open Project)**.
+
+Audio processing runs in the browser. Live microphone chord recognition, the tuner and YouTube link import are available in the macOS app.
+
+To run the web app from source with Node.js 22 or later, run the following and open [the local app](http://localhost:4178).
+
+```sh
+cd web
+npm ci
+npm test
+npm run build
+npm start
+```
+
+The browser uses the [six-source HTDemucs ONNX model](https://huggingface.co/StemSplitio/htdemucs-6s-onnx). Vercel serves the application and browser runtime files.
+
+## macOS installation
 
 FretFlow requires macOS 14 or later. The downloadable app and separation engine support Apple Silicon (M-series Macs). On Intel Macs, the practice features can be built from source.
 
@@ -35,14 +58,6 @@ open "$HOME/Applications/FretFlow.app"
 
 The build script packages the app and its TCP server together. It installs the app at `~/Applications/FretFlow.app` and writes a ZIP to `dist/`.
 
-### Windows 10/11 x64
-
-1. Install 64-bit Python 3.11–3.13 and FFmpeg. Verify `ffmpeg -version` in a fresh terminal. You can install FFmpeg with `winget install -e --id Gyan.FFmpeg`.
-2. Extract `FretFlow-Windows-x64.zip` and launch `windows\Start-FretFlow.cmd`. The same launcher also works from the repository. It installs the engine on first launch and opens a local browser interface.
-3. The Windows interface supports stem separation, single-note guitar and bass transcription, score editing, synchronized playback, WAV export, and project files. YouTube import requires yt-dlp and Deno on PATH. For PDF export, choose **Save as PDF** in the browser print dialog.
-
-Live chord recognition, the tuner, and the chord library are available in the macOS app.
-
 ## Using the app
 
 The app interface uses Korean labels. The labels below match the buttons in the app.
@@ -66,7 +81,7 @@ The app interface uses Korean labels. The labels below match the buttons in the 
 4. Listen to or export the checked tracks. Switch to **원본 (Original)** to hear the original mix. Playback speed can be reduced for practice.
 5. **타브 만들기 (Create Tab)** arranges guitar and bass notes into measures with rhythmic values and fret positions. The score follows playback, and clicking a measure or note seeks the audio. The editor supports adding, deleting, moving, and changing notes, adjusting the beat offset, and marking slides. Saved JSON can be reopened from the same track's tab view.
 6. A standard staff appears above the tab in systems. **PDF 저장 (Save PDF)** exports the current score to A4 pages. **트랙 목록 (Track List)** returns to the separated tracks.
-7. **프로젝트 저장 (Save Project)** stores the source audio, stems, edited scores, and playback state in a portable `.fretflow` file. Open it with **프로젝트 열기 (Open Project)** on either platform to resume.
+7. **프로젝트 저장 (Save Project)** stores the source audio, stems, edited scores, and playback state in a portable `.fretflow` file. Open it with **프로젝트 열기 (Open Project)** in the macOS app or web app to resume.
 
 Separation runs locally. Electric guitars at the same stereo position can remain grouped. Similar keyboard and guitar timbres may cause spill or missed notes. Dense chords, nonstandard tunings, and tempo changes can require manual editing.
 
@@ -120,6 +135,7 @@ Real-guitar results depend on the instrument, room, microphone, and playing styl
 
 | Path | Contents |
 | --- | --- |
+| [web](web) | Browser separation, tablature editor, and Vercel configuration |
 | [Sources/FretCore](Sources/FretCore) | Chord data, recommendations, FFT analysis, tablature, and TCP framing |
 | [Sources/FretServer](Sources/FretServer) | Local TCP server executable |
 | [Sources/FretFlow](Sources/FretFlow) | SwiftUI app, microphone capture, TCP client, and server lifecycle |

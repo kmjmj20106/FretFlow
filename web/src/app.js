@@ -1,18 +1,19 @@
-"use strict";
+import { newProject, openProject, saveProject } from "./project.js";
+import { MAX_SECONDS, RATE } from "./wave.js";
 const $ = id => document.getElementById(id);
-const token = document.querySelector('meta[name=fretflow-token]').content;
-const labels = {bass:"베이스",guitar:"기타", "electric-guitar":"일렉기타", "acoustic-guitar":"통기타", keys:"건반", vocals:"보컬", drums:"드럼"};
+const labels = {bass:"베이스",guitar:"기타", "electric-guitar":"일렉기타", "acoustic-guitar":"통기타", keys:"피아노", vocals:"보컬", drums:"드럼"};
 const fretted = id => id === "bass" || id.includes("guitar");
 const name = id => labels[id] || id.replace("electric-guitar-", "일렉기타 ");
 const lengths = [1,2,3,4,6,8,12,16];
 const rhythms = ["16분","8분","점8분","4분","점4분","2분","점2분","온음"];
 const names = {bass:["E","A","D","G"],guitar:["E","A","D","G","B","e"]};
 const tuning = {bass:[28,33,38,43],guitar:[40,45,50,55,59,64]};
-let project = null, busy = false, serial = -1, pending = "", selected = null;
+let project = null, busy = false, selected = null;
+let files = new Map(), urls = new Map(), worker, job, nextJob = 0, operation;
 let players = [], playhead = 0, moving = false, clockFrame = 0, lastSystem = -1;
 let selectedString = 0;
 
-function link(id) { return "/audio/" + id + "?v=" + serial; }
+function link(id) { return urls.get(id); }
 function status(text) { $("status").textContent = text; }
 function projectScore() { return project?.scores[project.activeTab]; }
 function fileName(title, suffix) { return title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 120) + suffix; }
@@ -21,60 +22,122 @@ function download(url, filename) {
     anchor.href = url; anchor.download = filename; anchor.click();
 }
 
-async function request(op, data, filename) {
-    if (busy) return;
-    if (op !== "save") pause();
-    pending = op;
-    busy = true; buttons(); status("작업 중");
-    const headers = {"X-FretFlow-Token":token};
-    if (filename) headers["X-FretFlow-Name"] = encodeURIComponent(filename);
-    else headers["Content-Type"] = "application/json";
-    try {
-        const response = await fetch("/" + op, {method:"POST",headers,body:filename ? data : JSON.stringify(data)});
-        if (!response.ok) throw Error("작업을 시작할 수 없어요. 파일 크기와 입력값을 확인하세요.");
-        refresh();
-    } catch (error) {
-        busy = false; pending = ""; status(error.message); buttons();
-    }
-}
-let reading = false;
-async function refresh() {
-    if (reading) return;
-    reading = true;
-    try {
-        const state = await (await fetch("/state")).json();
-        if (state.busy) { busy = true; status(state.message + (state.progress ? " · " + Math.floor(state.progress*100) + "%" : "")); }
-        else {
-            if (state.serial !== serial) {
-                serial = state.serial;
-                if (pending !== "save") {
-                    project = state.project;
-                    playhead = project?.playhead || 0;
-                    selected = null;
-                    render();
-                }
-                if (pending === "save" && state.download) download("/download?v=" + serial, fileName(project.title, ".fretflow"));
-                status(state.project ? state.project.title : "");
-                pending = "";
-            }
-            if (state.error) { status(state.error); pending = ""; }
-            busy = false;
-        }
-        buttons();
-    } catch { status("FretFlow 로컬 앱과 연결이 끊겼어요."); }
-    finally { reading = false; }
+function progress(message, fraction) {
+    status(message);
+    $("progress").hidden = false;
+    if (Number.isFinite(fraction)) $("progress").value = fraction;
+    else $("progress").removeAttribute("value");
 }
 
+function audioTask(kind, value, transfer = []) {
+    if (!worker) {
+        worker = new Worker(new URL("./audio-worker.js",import.meta.url), {type:"module"});
+        worker.onmessage = ({data}) => {
+            if (data.type==="progress" && job) return progress(data.message,data.fraction);
+            if (!job || data.id!==job.id) return;
+            const current=job;
+            job=null;
+            if (data.type==="complete") current.resolve(data.result);
+            else current.reject(new Error(data.message));
+        };
+        worker.onerror = () => {
+            const current=job;
+            worker?.terminate();
+            worker=null;
+            job=null;
+            current?.reject(new Error("오디오 엔진이 중단됐어요. 데스크톱 브라우저에서 다시 시도해 주세요."));
+        };
+    }
+    return new Promise((resolve,reject)=>{
+        job={id:++nextJob,resolve,reject};
+        buttons();
+        worker.postMessage({kind,id:job.id,value}, transfer);
+    });
+}
+
+async function decode(file) {
+    if(file.size>192*1024*1024)throw Error("192 MB 이하의 오디오 파일을 선택하세요.");
+    const ctx=new AudioContext({sampleRate:RATE});
+    try {
+        const audio=await ctx.decodeAudioData(await file.arrayBuffer());
+        if(!audio.length||audio.length>RATE*MAX_SECONDS)throw Error("8분 이하의 음원만 열 수 있어요.");
+        const left=audio.getChannelData(0).slice();
+        const right=audio.getChannelData(audio.numberOfChannels>1?1:0).slice();
+        return {left,right};
+    } catch(error) {
+        if (error.name==="EncodingError") throw Error("이 브라우저에서 읽을 수 있는 WAV, MP3, M4A 또는 FLAC을 선택하세요.");
+        throw error;
+    } finally { await ctx.close(); }
+}
+
+function swapProject(manifest, audioFiles) {
+    for(const url of urls.values())URL.revokeObjectURL(url);
+    files=audioFiles;
+    urls=new Map([...files].map(([id,file])=>[id,URL.createObjectURL(file)]));
+    project=manifest;
+    playhead=project.playhead;
+    selected=null;
+    render();
+}
+
+async function request(op, data) {
+    if(busy)return;
+    if(op!=="save")pause();
+    busy=true;
+    operation=op;
+    buttons();
+    progress("작업 준비 중",null);
+    try {
+        if(op==="audio") {
+            const {left,right}=await decode(data);
+            const duration=left.length/RATE;
+            const wav=await audioTask("wave",{left,right},[left.buffer,right.buffer]);
+            swapProject(newProject(data.name.replace(/\.[^.]+$/,""),duration),new Map([["source",wav]]));
+        } else if(op==="project") {
+            const restored=await openProject(data,n=>progress("프로젝트 읽는 중",n));
+            swapProject(restored.project,restored.files);
+        } else if(op==="separate") {
+            const source=files.get("source");
+            const {left,right}=await decode(source);
+            const output=await audioTask("separate",{left,right},[left.buffer,right.buffer]);
+            const tracks=Object.keys(output);
+            swapProject({...project,tracks,selectedTracks:tracks,scores:{},activeTab:null,playhead:0,
+                playOriginal:false},new Map([["source",source],...Object.entries(output)]));
+        } else if(op==="transcribe") {
+            const id=data.id;
+            const score=await audioTask("transcribe",{wave:files.get(id),original:files.get("source"),
+                instrument:id==="bass"?"bass":"guitar"});
+            project.scores[id]=score;
+            project.activeTab=id;
+            selected=null;
+            render();
+        } else if(op==="save") {
+            const blob=await saveProject({...project,playhead},files,n=>progress("프로젝트 저장 중",n));
+            const url=URL.createObjectURL(blob);
+            download(url,fileName(project.title,".fretflow"));
+            setTimeout(()=>URL.revokeObjectURL(url),30000);
+        }
+        status(project?.title??"");
+    } catch(error) {
+        status(error?.message??"작업을 완료하지 못했어요.");
+    } finally {
+        busy=false;
+        operation=null;
+        $("progress").hidden=true;
+        buttons();
+    }
+}
 function buttons() {
     document.querySelectorAll(".toolbar button,.toolbar input,.toolbar select").forEach(control => control.disabled = busy);
     $("save").disabled = busy || !project;
+    $("cancel").hidden = !(job && (operation==="separate" || operation==="transcribe"));
+    $("tracks").querySelectorAll("button").forEach(button=>button.disabled=busy);
     $("separate").disabled = busy || !project;
     $("play").disabled = !project || (!project.playOriginal && !project.selectedTracks.length);
 }
 function render() {
     updateTransport();
     if (!project) return;
-    $("mode").value = project.mode || "detailed";
     const tracks = $("tracks");
     tracks.replaceChildren();
     for (const id of project.tracks) {
@@ -140,6 +203,7 @@ async function play() {
     players = group;
     try {
         await Promise.all(group.map(audio => new Promise((resolve,reject) => {
+            if(audio.readyState>=1)return resolve();
             audio.addEventListener("loadedmetadata",resolve,{once:true});
             audio.addEventListener("error",reject,{once:true});
         })));
@@ -176,25 +240,25 @@ function svg(tag, attrs={}, content="") {
     return el;
 }
 function measure(score, bar, notes, first) {
-    const view = svg("svg",{viewBox:"0 0 214 133","data-bar":bar});
+    const view = svg("svg",{viewBox:"0 0 214 144","data-bar":bar});
     const start = first ? 30 : 0, ticks = score.beatsPerBar*4;
     const step = (212-start)/ticks, pos = t=>start+(t+.5)*step;
     const line = (x1,y1,x2,y2,color="#2b2b2b",stroke=".9") =>
         view.append(svg("line",{x1,y1,x2,y2,stroke:color,"stroke-width":stroke}));
     const text = (x,y,content,size=10) =>
         view.append(svg("text",{x,y,"font-size":size,"text-anchor":"middle","font-family":"Georgia, serif"},content));
-    const strings = names[score.instrument], bottom = 82+(strings.length-1)*7;
+    const strings = names[score.instrument], bottom = 93+(strings.length-1)*7;
     const cursor = svg("rect",{class:"cursor",x:start,y:11,width:2,height:bottom-5,visibility:"hidden"});
     view.append(cursor);
     for(let i=0;i<5;i++) line(0,27+i*6,214,27+i*6);
-    for(let i=0;i<strings.length;i++) line(0,82+i*7,214,82+i*7);
-    line(213,27,213,51); line(213,82,213,bottom);
+    for(let i=0;i<strings.length;i++) line(0,93+i*7,214,93+i*7);
+    line(213,27,213,51); line(213,93,213,bottom);
     if(first) {
         line(0,27,0,bottom);
         text(8,17,String(bar+1),9);
         text(11,49,score.instrument==="bass"?"𝄢":"𝄞",27);
         if(bar===0) { text(23,37,String(score.beatsPerBar),12); text(23,48,"4",12); }
-        ["T","A","B"].forEach((letter,index)=>text(8,84+index*7,letter,8));
+        ["T","A","B"].forEach((letter,index)=>text(8,95+index*7,letter,8));
     }
     let previous = [];
     for(const note of notes) {
@@ -210,20 +274,22 @@ function measure(score, bar, notes, first) {
         const ys = [];
         note.frets.forEach((fret,string)=>{
             if(fret===null)return;
-            const row=82+(strings.length-1-string)*7;
+            const row=93+(strings.length-1-string)*7;
             const midi=tuning[score.instrument][string]+fret+12, pc=midi%12;
             const diatonic=[0,0,1,1,2,3,3,4,4,5,5,6];
             const base=score.instrument==="bass"?18:30;
             const staff=(Math.floor(midi/12)-1)*7+diatonic[pc]-base;
-            const y=Math.max(17,Math.min(68,51-staff*3));
+            const y=51-staff*3;
             ys.push(y);
             if(note.slide&&previous[string]) line(previous[string].x+4,row+3,x-4,row-3,"#171717","1.1");
             previous[string]={x,fret};
             target.append(svg("rect",{x:x-5,y:row-4,width:10,height:8,fill:"#fffffc"}));
             target.append(svg("text",{x,y:row+2.7,"font-size":9.2,"text-anchor":"middle"},String(fret)));
-            if(staff<0 || staff>8) line(x-4,y,x+4,y);
+            for(let i=-2;i>=staff;i-=2) line(x-4,51-i*3,x+4,51-i*3);
+            for(let i=10;i<=staff;i+=2) line(x-4,51-i*3,x+4,51-i*3);
             if([1,3,6,8,10].includes(pc)) text(x-6,y+2.5,"♯",8);
             target.append(svg("ellipse",{cx:x,cy:y,rx:3,ry:2,fill:note.length>=8?"#fffffc":"black",stroke:"black"}));
+            if ([3,6,12].includes(note.length)) target.append(svg("circle",{cx:x+5,cy:y-1,r:1}));
         });
         if(ys.length&&note.length<16) {
             const low=Math.max(...ys), high=Math.min(...ys);
@@ -243,6 +309,7 @@ function measure(score, bar, notes, first) {
 }
 function renderScore() {
     const sheet=$("sheet"), score=projectScore();
+    const previousScroll=sheet.scrollTop;
     $("score-controls").hidden=!score;
     sheet.replaceChildren();
     if(!score) { const p=document.createElement("p"); p.textContent="기타 또는 베이스 타브를 열면 악보가 이곳에 표시돼요."; sheet.append(p); return; }
@@ -251,6 +318,7 @@ function renderScore() {
     meta.textContent=name(project.activeTab)+" 타브 · "+score.bpm+" BPM · "+score.beatsPerBar+"/4";
     sheet.append(title,meta);
     $("tempo").value=score.bpm;
+    $("offset").value=score.offset.toFixed(3);
     const ticks=score.beatsPerBar*4, perSystem=score.beatsPerBar>4?3:4;
     const groups=new Map();
     let end=Math.ceil((score.duration-score.offset)/timing(score));
@@ -266,11 +334,12 @@ function renderScore() {
         const system=document.createElement("div"); system.className="system";
         for(let local=0;local<perSystem;local++){
             const index=bar+local;
-            system.append(index<bars?measure(score,index,groups.get(index)||[],local===0):svg("svg",{viewBox:"0 0 214 133"}));
+            system.append(index<bars?measure(score,index,groups.get(index)||[],local===0):svg("svg",{viewBox:"0 0 214 144"}));
         }
         sheet.append(system);
     }
     updateEditor();
+    sheet.scrollTop=previousScroll;
     lastSystem=-1;
     sync();
 }
@@ -312,15 +381,20 @@ function edit(action) {
     const score=projectScore(), note=score?.notes.find(n=>n.id===selected);
     if(note){action(note,score);renderScore();}
 }
-$("audio-file").onchange=e=>{const f=e.target.files[0];if(f)request("audio",f,f.name);e.target.value="";};
-$("project-file").onchange=e=>{const f=e.target.files[0];if(f)request("project",f,f.name);e.target.value="";};
-$("youtube").onsubmit=e=>{e.preventDefault();request("youtube",{url:$("youtube-url").value});};
-$("separate").onclick=()=>request("separate",{mode:$("mode").value});
+$("audio-file").onchange=e=>{const f=e.target.files[0];if(f)request("audio",f);e.target.value="";};
+$("project-file").onchange=e=>{const f=e.target.files[0];if(f)request("project",f);e.target.value="";};
+$("separate").onclick=()=>request("separate");
+$("cancel").onclick=()=>{
+    const current=job;
+    worker?.terminate();
+    worker=null;job=null;
+    current?.reject(new Error("작업을 취소했어요."));
+};
 $("save").onclick=()=>request("save",{...project,playhead});
 $("play").onclick=()=>moving?pause():play();
-$("seek").oninput=e=>seek(Number(e.target.value));
-$("speed").onchange=e=>{project.speed=Number(e.target.value);players.forEach(a=>a.playbackRate=project.speed);};
-$("source").onchange=e=>{const was=moving;pause();project.playOriginal=e.target.value==="original";buttons();if(was)play();};
+$("seek").oninput=e=>{if(project)seek(Number(e.target.value));};
+$("speed").onchange=e=>{if(!project)return;project.speed=Number(e.target.value);players.forEach(a=>a.playbackRate=project.speed);};
+$("source").onchange=e=>{if(!project)return;const was=moving;pause();project.playOriginal=e.target.value==="original";buttons();if(was)play();};
 $("print").onclick=()=>window.print();
 $("add").onclick=()=>{
     const score=projectScore(), frets=Array(names[score.instrument].length).fill(null);
@@ -334,6 +408,11 @@ $("slide").onchange=e=>edit(n=>n.slide=e.target.checked);
 $("length").onchange=e=>edit(n=>n.length=Number(e.target.value));
 $("string").onchange=e=>{ selectedString=Number(e.target.value);updateEditor(); };
 $("fret").onchange=e=>edit(n=>{n.chord=null;n.frets[selectedString]=Math.max(0,Math.min(24,Math.trunc(Number(e.target.value))));});
+$("offset").onchange=e=>{
+    const score=projectScore();
+    score.offset=Math.max(-3,Math.min(3,Number(e.target.value)));
+    renderScore();
+};
 $("tempo").onchange=e=>{
     const score=projectScore(), bpm=Math.max(35,Math.min(300,Number(e.target.value))), ratio=bpm/score.bpm;
     for(const note of score.notes){
@@ -342,6 +421,12 @@ $("tempo").onchange=e=>{
     }
     score.bpm=bpm;score.tempoDetected=false;renderScore();
 };
+$("version").textContent="웹 v"+FRET_FLOW_VERSION;
+const dropZone=$("drop-zone");
+dropZone.addEventListener("dragover",event=>event.preventDefault());
+dropZone.addEventListener("drop",event=>{
+    event.preventDefault();
+    const file=event.dataTransfer.files[0];
+    if(file)request(file.name.toLowerCase().endsWith(".fretflow")?"project":"audio",file);
+});
 buttons();
-refresh();
-setInterval(refresh,450);

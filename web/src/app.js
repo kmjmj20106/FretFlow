@@ -16,7 +16,7 @@ const tuning = {bass:[28,33,38,43],guitar:[40,45,50,55,59,64]};
 let project = null, busy = false, selected = null;
 let files = new Map(), urls = new Map(), worker, job, nextJob = 0, operation;
 let players = [], playhead = 0, moving = false, clockFrame = 0, lastSystem = -1;
-let selectedString = 0;
+let selectedString = 0, channelSettingsScore;
 let video = null, screenMeasures = 4, printing = false;
 
 function link(id) { return urls.get(id); }
@@ -124,7 +124,7 @@ async function request(op, data) {
         } else if(op==="transcribe") {
             const id=data.id;
             const score=await audioTask("transcribe",{wave:files.get(id),original:files.get("source"),
-                instrument:id==="bass"?"bass":"guitar",settings:data.settings});
+                instrument:id==="bass"?"bass":"guitar",settings:data.settings,channel:data.channel});
             project.scores[id]=score;
             project.activeTab=id;
             selected=null;
@@ -156,6 +156,7 @@ function buttons() {
     $("save").disabled = busy || !project;
     $("export-tracks").disabled = busy || !project?.selectedTracks.length;
     $("regenerate").disabled = busy;
+    $("guitar-channel").disabled = busy;
     $("export-tracks").hidden = !project?.tracks.length;
     $("cancel").hidden = !(job && (operation==="separate" || operation==="transcribe"));
     $("tracks").querySelectorAll("button").forEach(button=>button.disabled=busy);
@@ -484,7 +485,13 @@ function renderScore() {
     const sheet=$("sheet"), score=projectScore();
     const previousScroll=sheet.scrollTop;
     $("score-controls").hidden=!score;
-    $("regenerate").hidden=score?.instrument!=="guitar";
+    const guitar = score?.instrument === "guitar";
+    $("regenerate").hidden = !guitar;
+    $("guitar-channel-control").hidden = !guitar;
+    if (score !== channelSettingsScore) {
+        $("guitar-channel").value = score?.guitarChannel ?? "mix";
+        channelSettingsScore = score;
+    }
     sheet.replaceChildren();
     if (!score) {
         const empty = document.createElement("div");
@@ -639,7 +646,7 @@ $("regenerate").onclick=()=>{
     const score=projectScore();
     if (!score || !window.confirm("선택한 트랙의 타브를 다시 만들까요? 현재 편집한 음표는 새 결과로 바뀝니다.")) return;
     const settings = score.tempoDetected ? undefined : {bpm:score.bpm, offset:score.offset, tempoDetected:false};
-    request("transcribe",{id:project.activeTab,settings});
+    request("transcribe",{id:project.activeTab,settings,channel:$("guitar-channel").value});
 };
 $("add").onclick=()=>{
     const score=projectScore(), frets=Array(names[score.instrument].length).fill(null);

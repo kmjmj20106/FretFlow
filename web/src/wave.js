@@ -1,6 +1,7 @@
 export const RATE = 44100;
 export const MAX_SECONDS = 480;
 export const MAX_WAVE_SIZE = 128 * 1024 * 1024;
+export const GUITAR_CHANNELS = new Set(["mix", "left", "right"]);
 
 export function waveFile(chunks, frames) {
   const header = new ArrayBuffer(44);
@@ -54,7 +55,11 @@ export async function waveInfo(blob) {
   throw invalid();
 }
 
-export async function monoSignal(blob, stride = 4) {
+export async function monoSignal(blob, stride = 4, channel = "mix") {
+  if (!GUITAR_CHANNELS.has(channel)) throw new Error("기타 타브 분석 채널을 확인하세요.");
+  const left = Number(channel !== "right");
+  const right = Number(channel !== "left");
+  const scale = 32768 * (left + right);
   const {start, frames, duration} = await waveInfo(blob);
   const signal = new Float32Array(Math.ceil(frames / stride));
   const batch = RATE * 4;
@@ -64,8 +69,8 @@ export async function monoSignal(blob, stride = 4) {
     for (let i = 0; i < count; i += stride) {
       let mix = 0;
       const length = Math.min(stride, count - i);
-      for (let j = 0; j < length; j++) mix += view[(i + j) * 2] + view[(i + j) * 2 + 1];
-      signal[(from + i) / stride] = mix / (65536 * length);
+      for (let j = 0; j < length; j++) mix += left * view[(i + j) * 2] + right * view[(i + j) * 2 + 1];
+      signal[(from + i) / stride] = mix / (scale * length);
     }
   }
   return {signal, duration};

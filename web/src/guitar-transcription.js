@@ -174,9 +174,10 @@ function guitarScore(prediction, beat, duration) {
   return {instrument:"guitar",duration,...beat,beatsPerBar:4,notes};
 }
 
-export async function transcribeGuitar(wave, original, ort, session, report, settings) {
-  const {signal,duration} = await monoSignal(wave,2);
+export async function transcribeGuitar(wave, original, ort, session, report, settings, channel = "mix") {
+  const {signal,duration} = await monoSignal(wave,2,channel);
   let beat = settings ?? beatGrid((await monoSignal(original)).signal, true);
   if (!settings && !beat.tempoDetected) beat = beatGrid((await monoSignal(wave)).signal,true);
-  return guitarScore(await infer(signal,ort,session,report),beat,duration);
+  const score = guitarScore(await infer(signal,ort,session,report),beat,duration);
+  return {...score, guitarChannel:channel};
 }

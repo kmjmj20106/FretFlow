@@ -1,6 +1,6 @@
 import { BlobReader, BlobWriter, TextReader, TextWriter, ZipReader, ZipWriter } from "@zip.js/zip.js";
 import { isVideoId, VIDEO_OFFSET_LIMIT } from "./youtube.js";
-import { MAX_SECONDS, MAX_WAVE_SIZE, waveInfo } from "./wave.js";
+import { GUITAR_CHANNELS, MAX_SECONDS, MAX_WAVE_SIZE, waveInfo } from "./wave.js";
 
 export const trackIDs = new Set(["bass", "guitar", "acoustic-guitar", "electric-guitar",
   "electric-guitar-1", "electric-guitar-2", "electric-guitar-3", "vocals", "drums", "keys"]);
@@ -19,6 +19,7 @@ function validScore(score, kind, duration) {
     || !Number.isFinite(score.offset) || Math.abs(score.offset) > 3
     || !Number.isFinite(score.duration) || Math.abs(score.duration - duration) >= 1
     || !Number.isInteger(score.beatsPerBar) || score.beatsPerBar < 2 || score.beatsPerBar > 7
+    || (score.guitarChannel !== undefined && (kind !== "guitar" || !GUITAR_CHANNELS.has(score.guitarChannel)))
     || typeof score.tempoDetected !== "boolean" || !Array.isArray(score.notes) || score.notes.length > 48000) return false;
   const ids = new Set();
   for (const note of score.notes) {

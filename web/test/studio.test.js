@@ -76,6 +76,17 @@ test("동시에 울리는 기타 화음을 한 타브 위치에 기록한다", a
       return fret === null ? [] : [base+fret];
     }).sort((a,b) => a-b);
     assert.deepEqual(pitches,expected);
+
+    const oneSided = stereoWave(new Float32Array(audio.length),audio);
+    const settings = {bpm:80,offset:0,tempoDetected:false};
+    const left = await transcribeGuitar(oneSided,oneSided,ort,session,()=>{},settings,"left");
+    const right = await transcribeGuitar(oneSided,oneSided,ort,session,()=>{},settings,"right");
+    assert.equal(left.notes.length,0);
+    assert.deepEqual(right.notes.map(note => note.frets),result.notes.map(note => note.frets));
+    const project = {...newProject("기타",2), tracks:["guitar"], scores:{guitar:right}, activeTab:"guitar"};
+    const files = new Map([["source",oneSided],["guitar",oneSided]]);
+    const restored = await openProject(await saveProject(project,files));
+    assert.equal(restored.project.scores.guitar.guitarChannel,"right");
   } finally {
     await session.release();
   }

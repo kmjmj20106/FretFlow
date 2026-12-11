@@ -12,7 +12,7 @@ Use the practice studio to identify chords, find playable fingerings, and try th
 
 1. [Open FretFlow](https://fretflow-web.vercel.app) and select an audio file up to eight minutes long. Support for WAV, MP3, M4A and FLAC depends on the browser.
 2. Click **분리 시작 (Separate)**. The web model estimates guitar, bass, vocals, drums and piano. **선택 WAV 저장 (Save Selected WAV)** downloads the checked tracks. Acoustic and electric guitars share one stem. The first run downloads a 136 MB model.
-3. Click **타브 만들기 (Create Tab)** on a guitar or bass track. Automatic guitar transcription supports simultaneous notes. Edit notes, frets and tempo, and follow the score as the source or selected tracks play. Use **타브 다시 만들기 (Regenerate Tab)** to reprocess an existing guitar tab.
+3. Click **타브 만들기 (Create Tab)** on a guitar or bass track. Automatic guitar transcription supports simultaneous notes. Edit notes, frets and tempo, and follow the score as the source or selected tracks play. If a guitar comes through more clearly on one side, choose left or right under **분석 채널 (Analysis Channel)** and click **타브 다시 만들기 (Regenerate Tab)**. The channel choice is stored with the project.
 4. Click **PDF 저장 (Save PDF)** and select **Save as PDF** in the print dialog. **프로젝트 저장 (Save Project)** downloads a `.fretflow` file with the source audio, stems, edits and playback position. Reopen it with **프로젝트 열기 (Open Project)**.
 
 Open **YouTube 링크 (YouTube Link)** to play a video. After transcribing a local copy of the song, select **YouTube** as the playback source to follow the score or click a measure to seek the video. If the video has a separate intro, enter its length under **영상 시작 차이(초) (Video Offset)**. Projects retain the link and offset.

@@ -140,7 +140,7 @@ self.onmessage = async ({data}) => {
       if (value.instrument === "guitar") {
         if (!guitarEngine) guitarEngine = loadGuitarEngine().catch(error=>{guitarEngine=null;throw error;});
         const {ort,session} = await guitarEngine;
-        result = await transcribeGuitar(value.wave,value.original,ort,session,progress,value.settings);
+        result = await transcribeGuitar(value.wave,value.original,ort,session,progress,value.settings,value.channel);
       } else {
         result = await transcribe(value.wave,value.original,value.instrument,progress);
       }

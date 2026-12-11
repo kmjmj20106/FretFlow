@@ -124,7 +124,7 @@ async function request(op, data) {
         } else if(op==="transcribe") {
             const id=data.id;
             const score=await audioTask("transcribe",{wave:files.get(id),original:files.get("source"),
-                instrument:id==="bass"?"bass":"guitar"});
+                instrument:id==="bass"?"bass":"guitar",settings:data.settings});
             project.scores[id]=score;
             project.activeTab=id;
             selected=null;
@@ -155,6 +155,7 @@ function buttons() {
     document.querySelectorAll(".toolbar button,.toolbar input,.toolbar select").forEach(control => control.disabled = busy);
     $("save").disabled = busy || !project;
     $("export-tracks").disabled = busy || !project?.selectedTracks.length;
+    $("regenerate").disabled = busy;
     $("export-tracks").hidden = !project?.tracks.length;
     $("cancel").hidden = !(job && (operation==="separate" || operation==="transcribe"));
     $("tracks").querySelectorAll("button").forEach(button=>button.disabled=busy);
@@ -483,6 +484,7 @@ function renderScore() {
     const sheet=$("sheet"), score=projectScore();
     const previousScroll=sheet.scrollTop;
     $("score-controls").hidden=!score;
+    $("regenerate").hidden=score?.instrument!=="guitar";
     sheet.replaceChildren();
     if (!score) {
         const empty = document.createElement("div");
@@ -633,6 +635,12 @@ $("video-offset").onchange = event => {
     if (sourceKind() === "youtube") seek(playhead);
 };
 $("print").onclick=()=>window.print();
+$("regenerate").onclick=()=>{
+    const score=projectScore();
+    if (!score || !window.confirm("선택한 트랙의 타브를 다시 만들까요? 현재 편집한 음표는 새 결과로 바뀝니다.")) return;
+    const settings = score.tempoDetected ? undefined : {bpm:score.bpm, offset:score.offset, tempoDetected:false};
+    request("transcribe",{id:project.activeTab,settings});
+};
 $("add").onclick=()=>{
     const score=projectScore(), frets=Array(names[score.instrument].length).fill(null);
     frets[0]=0;selected=crypto.randomUUID();selectedString=0;

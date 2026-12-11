@@ -1,5 +1,6 @@
 import { pcm16, RATE, stereoWave, waveFile } from "./wave.js";
 import { transcribe } from "./transcribe.js";
+import { transcribeGuitar } from "./guitar-transcription.js";
 
 const MODEL_URL = "https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/49df9b6989cf2150840ea65b0bef77a2e471b678/htdemucs_6s_fp16weights.onnx";
 const MODEL_SIZE = 136428532;
@@ -8,7 +9,7 @@ const SEGMENT = 343980;
 const OVERLAP = 85995;
 const STEP = SEGMENT - OVERLAP;
 const HEADS = ["drums","bass",null,"vocals","guitar","keys"];
-let engine;
+let engine, guitarEngine;
 
 function report(message,fraction) {
   postMessage({type:"progress",message,fraction});
@@ -47,16 +48,28 @@ async function modelBytes() {
   return target;
 }
 
-async function loadEngine() {
-  report("분리 엔진 준비 중",0);
-  const [ort,bytes] = await Promise.all([import("./vendor/ort/ort.wasm.min.mjs"),modelBytes()]);
+async function loadRuntime() {
+  const ort = await import("./vendor/ort/ort.wasm.min.mjs");
   ort.env.wasm.wasmPaths = new URL("./vendor/ort/",import.meta.url).href;
   ort.env.wasm.numThreads = globalThis.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
+  return ort;
+}
+
+async function loadEngine() {
+  report("분리 엔진 준비 중",0);
+  const [ort,bytes] = await Promise.all([loadRuntime(),modelBytes()]);
   report("분리 모델 시작 중",null);
   // 그래프에 포함된 상수 연산을 접으면 WASM 메모리 한도를 넘기므로 실행 시 평가한다.
   const session = await ort.InferenceSession.create(bytes, {
     executionProviders: ["wasm"], graphOptimizationLevel: "disabled",
   });
+  return {ort,session};
+}
+
+async function loadGuitarEngine() {
+  const ort = await loadRuntime();
+  const model = new URL("./models/basic-pitch.onnx",import.meta.url).href;
+  const session = await ort.InferenceSession.create(model,{executionProviders:["wasm"]});
   return {ort,session};
 }
 
@@ -122,8 +135,16 @@ self.onmessage = async ({data}) => {
   try {
     let result;
     if(kind==="separate") result=await separate(value.left,value.right);
-    else if(kind==="transcribe") result=await transcribe(value.wave,value.original,value.instrument,
-      fraction=>report("타브 분석 중",fraction));
+    else if(kind==="transcribe") {
+      const progress = fraction => report("타브 분석 중",fraction);
+      if (value.instrument === "guitar") {
+        if (!guitarEngine) guitarEngine = loadGuitarEngine().catch(error=>{guitarEngine=null;throw error;});
+        const {ort,session} = await guitarEngine;
+        result = await transcribeGuitar(value.wave,value.original,ort,session,progress,value.settings);
+      } else {
+        result = await transcribe(value.wave,value.original,value.instrument,progress);
+      }
+    }
     else if(kind==="wave") result=stereoWave(value.left,value.right);
     else throw Error("알 수 없는 오디오 작업입니다.");
     postMessage({type:"complete",id,result});

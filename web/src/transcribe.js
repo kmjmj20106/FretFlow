@@ -7,7 +7,7 @@ const rate = RATE / 4;
 const hop = Math.floor(rate / 50);
 const step = hop / rate;
 
-export function beatGrid(signal) {
+export function beatGrid(signal, guitarGrid = false) {
   const frames = Math.floor(signal.length / hop);
   if (frames < 100) return {bpm:120, offset:0, tempoDetected:false};
   const envelope = new Float32Array(frames);
@@ -21,10 +21,14 @@ export function beatGrid(signal) {
   const flux = envelope.map((value,i) => i < 2 ? 0 : Math.max(0, value-Math.max(envelope[i-1],envelope[i-2])-peak*.012));
   const total = flux.reduce((sum,x) => sum + x*x,0);
   if (total < 1e-5) return {bpm:120, offset:0, tempoDetected:false};
+  const correlations = new Map();
   function correlation(lag) {
+    if (correlations.has(lag)) return correlations.get(lag);
     let sum = 0;
     for (let i = lag; i < flux.length; i++) sum += flux[i]*flux[i-lag];
-    return sum / total;
+    const value = sum / total;
+    correlations.set(lag,value);
+    return value;
   }
   let bestLag = 0;
   let best = 0.11;
@@ -33,10 +37,53 @@ export function beatGrid(signal) {
     if (value > best) { best = value; bestLag = lag; }
   }
   if (!bestLag) return {bpm:120, offset:0, tempoDetected:false};
-  const a = correlation(bestLag-1), b = correlation(bestLag), c = correlation(bestLag+1);
-  const curve = a-2*b+c;
-  const refine = curve < -1e-6 ? Math.max(-.5,Math.min(.5,.5*(a-c)/curve)) : 0;
-  const period = (bestLag + refine) * step;
+  let refined = bestLag;
+  if (guitarGrid) {
+    // 강한 백비트를 두 배 템포로 해석하지 않도록 반템포의 반복도 확인한다.
+    const doubledLag = 2 * bestLag;
+    if (60/(bestLag*step) >= 140
+        && Math.max(correlation(doubledLag-1),correlation(doubledLag)) >= .69*correlation(bestLag)) bestLag=doubledLag;
+    // 여러 박에 걸쳐 가장 잘 겹치는 간격으로 짧은 RMS 창의 반올림 오차를 줄인다.
+    const scorePeriod = lag => {
+      const interpolate = at => {
+        const left=Math.floor(at), fraction=at-left;
+        return correlation(left)*(1-fraction)+correlation(left+1)*fraction;
+      };
+      return interpolate(lag) + .55*interpolate(2*lag) + .46*interpolate(4*lag) + .24*interpolate(8*lag);
+    };
+    let refinedScore = scorePeriod(bestLag);
+    for (let delta = -10; delta <= 10; delta++) {
+      const lag = bestLag + delta * .125;
+      const score = scorePeriod(lag);
+      if (score > refinedScore) { refined = lag; refinedScore = score; }
+    }
+  } else {
+    const a = correlation(bestLag-1), b = correlation(bestLag), c = correlation(bestLag+1);
+    const curve = a-2*b+c;
+    if (curve < -1e-6) refined += Math.max(-.5,Math.min(.5,.5*(a-c)/curve));
+  }
+  let period = refined * step;
+  // 일정한 곡에서는 전 구간에서 16분음표 간격이 가장 선명한 템포를 찾는다.
+  // 템포가 흔들리는 녹음에서는 짧은 구간의 반복으로 구한 값을 사용한다.
+  if (guitarGrid && frames*step >= 24) {
+    const weight = flux.reduce((sum,value) => sum+value,0);
+    const center = 60/period;
+    const resolution = Math.max(.01, 60/(frames*step*20));
+    const radius = Math.max(1, center*.015);
+    let strongest = .19*weight;
+    const pulses = [];
+    for (let i=0; i<flux.length; i++) if (flux[i]>0) pulses.push(i);
+    for (let bpm=center-radius; bpm<=center+radius; bpm+=resolution) {
+      const angle = 8*Math.PI*bpm*step/60;
+      let real=0, imaginary=0;
+      for (const i of pulses) {
+        real += flux[i]*Math.cos(angle*i);
+        imaginary += flux[i]*Math.sin(angle*i);
+      }
+      const strength = Math.hypot(real,imaginary);
+      if (strength > strongest) { strongest=strength; period=60/bpm; }
+    }
+  }
   const phases = new Float64Array(24);
   for (let i=0;i<flux.length;i++) phases[Math.round((i*step/period%1)*24)%24] += flux[i];
   const phase = phases.indexOf(Math.max(...phases)) * period / 24;

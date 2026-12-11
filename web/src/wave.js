@@ -54,18 +54,18 @@ export async function waveInfo(blob) {
   throw invalid();
 }
 
-export async function monoSignal(blob) {
+export async function monoSignal(blob, stride = 4) {
   const {start, frames, duration} = await waveInfo(blob);
-  const signal = new Float32Array(Math.ceil(frames / 4));
+  const signal = new Float32Array(Math.ceil(frames / stride));
   const batch = RATE * 4;
   for (let from = 0; from < frames; from += batch) {
     const count = Math.min(batch, frames - from);
     const view = new Int16Array(await blob.slice(start + from * 4, start + (from + count) * 4).arrayBuffer());
-    for (let i = 0; i < count; i += 4) {
+    for (let i = 0; i < count; i += stride) {
       let mix = 0;
-      const length = Math.min(4, count - i);
+      const length = Math.min(stride, count - i);
       for (let j = 0; j < length; j++) mix += view[(i + j) * 2] + view[(i + j) * 2 + 1];
-      signal[(from + i) / 4] = mix / (65536 * length);
+      signal[(from + i) / stride] = mix / (65536 * length);
     }
   }
   return {signal, duration};

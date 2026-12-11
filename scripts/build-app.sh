@@ -20,8 +20,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIdentifier</key><string>com.fretflow.guitar</string>
   <key>CFBundleExecutable</key><string>FretFlow</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.8.0</string>
-  <key>CFBundleVersion</key><string>13</string>
+  <key>CFBundleShortVersionString</key><string>0.8.1</string>
+  <key>CFBundleVersion</key><string>14</string>
   <key>CFBundleDocumentTypes</key><array><dict>
     <key>CFBundleTypeName</key><string>FretFlow 프로젝트</string>
     <key>CFBundleTypeRole</key><string>Editor</string>

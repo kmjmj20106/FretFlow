@@ -97,7 +97,8 @@ def import_youtube(url, output, ffmpeg, ffprobe):
 
 
 def emit(kind, **payload):
-    print(json.dumps({"type": kind, **payload}, ensure_ascii=False), flush=True)
+    # Windows의 콘솔 코드 페이지와 무관하게 읽을 수 있는 JSON을 출력한다.
+    print(json.dumps({"type": kind, **payload}), flush=True)
 
 
 def progress(value, message):

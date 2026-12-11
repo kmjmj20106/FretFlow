@@ -54,6 +54,7 @@ class PortableProjects(unittest.TestCase):
                         result = json.loads(conn.getresponse().read())
                         if not result["busy"]: break
                         time.sleep(.05)
+                    self.assertIsNotNone(result["project"], result["error"])
                     self.assertEqual(result["project"]["selectedTracks"],["bass"])
                     self.assertEqual(result["project"]["playhead"],.5)
                     conn.request("GET","/audio/bass",headers={"Range":"bytes=0-15"})

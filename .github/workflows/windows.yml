@@ -1,4 +1,4 @@
-name: Windows package
+name: FretFlow packages
 on:
   push:
     branches: [main]
@@ -8,8 +8,6 @@ on:
 jobs:
   windows:
     runs-on: windows-2022
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,14 +32,35 @@ jobs:
         with:
           name: FretFlow-Windows-x64
           path: FretFlow-Windows-x64.zip
-      - name: Attach Windows ZIP to release
-        if: startsWith(github.ref, 'refs/tags/v')
+
+  macos:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        run: |
+          bash scripts/build-app.sh
+          .build/release/FretCoreChecks
+          unzip -tq dist/FretFlow-macOS-arm64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FretFlow-macOS-arm64
+          path: dist/FretFlow-macOS-arm64.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: packages
+      - name: Publish verified packages
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: pwsh
         run: |
-          gh release view "$env:GITHUB_REF_NAME" *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create "$env:GITHUB_REF_NAME" --verify-tag --title "$env:GITHUB_REF_NAME" --generate-notes
-          }
-          gh release upload "$env:GITHUB_REF_NAME" FretFlow-Windows-x64.zip --clobber
+          gh release create "$GITHUB_REF_NAME" packages/*.zip --repo "$GITHUB_REPOSITORY" --verify-tag --title "FretFlow ${GITHUB_REF_NAME#v}" --generate-notes

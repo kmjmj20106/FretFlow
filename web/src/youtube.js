@@ -71,6 +71,7 @@ export async function mountVideo(host, id, handlers, signal) {
         handlers.ready(event.target);
       },
       onStateChange(event) { if (didReady) handlers.state(event.data); },
+      onAutoplayBlocked() { handlers.blocked(); },
       onError(event) {
         clearTimeout(timer);
         handlers.error([100, 101, 150].includes(event.data)

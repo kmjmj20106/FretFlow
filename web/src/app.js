@@ -254,6 +254,10 @@ async function play() {
     if (sourceKind() === "youtube") {
         if (!video?.player) return;
         $("video-details").open = true;
+        const host = $("youtube-player");
+        const bounds = host.getBoundingClientRect();
+        const visibleHeight = Math.min(innerHeight, bounds.bottom) - Math.max(0, bounds.top);
+        if (visibleHeight <= bounds.height / 2) host.scrollIntoView({block:"center"});
         if (playhead >= duration() - .02) seek(0);
         video.player.playVideo();
         return;
@@ -355,6 +359,7 @@ function openVideo({id, start = 0, offset = 0, selected = true}) {
         state(state) {
             if (video !== entry || !entry.player) return;
             if (state === 1) {
+                videoStatus("");
                 pause(false);
                 entry.selected = true;
                 setPlaying(true);
@@ -382,6 +387,9 @@ function openVideo({id, start = 0, offset = 0, selected = true}) {
                 updateTransport();
                 buttons();
             }
+        },
+        blocked() {
+            if (video === entry) videoStatus("영상 안의 재생 버튼을 눌러 주세요.");
         },
         error,
     }, entry.controller.signal).catch(() => error("YouTube 플레이어에 연결하지 못했어요."));

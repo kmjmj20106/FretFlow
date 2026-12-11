@@ -14,9 +14,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct FretFlowApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var model = AppModel()
+    @State private var showGuide = false
     var body: some Scene {
         Window("FretFlow", id: "studio") {
-            ContentView(model: model)
+            ContentView(model: model, showGuide: $showGuide)
                 .onOpenURL { url in
                     guard url.isFileURL, url.pathExtension.lowercased() == "fretflow" else { return }
                     model.goTo(.separation)
@@ -35,6 +36,9 @@ struct FretFlowApp: App {
         .defaultSize(width: 1240, height: 900)
         .windowStyle(.hiddenTitleBar)
         .commands {
+            CommandGroup(after: .help) {
+                Button("FretFlow 사용 가이드") { showGuide = true }
+            }
             CommandGroup(replacing: .newItem) {}
             CommandGroup(after: .newItem) {
                 Button("프로젝트 열기…") {

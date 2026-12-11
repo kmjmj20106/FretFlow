@@ -4,7 +4,7 @@ import FretCore
 
 struct ContentView: View {
     @ObservedObject var model: AppModel
-    @State private var showGuide = false
+    @Binding var showGuide: Bool
     var body: some View {
         HStack(spacing: 0) {
             sidebar.frame(width: 190)
@@ -68,8 +68,12 @@ struct ContentView: View {
                 }
             }.padding(.top, 26)
             Spacer(minLength: 14)
-            Button { showGuide = true } label: { Label("사용 가이드", systemImage: "questionmark.circle").font(.system(size: 12)) }
-                .buttonStyle(.plain).foregroundStyle(Palette.muted)
+            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                Text("v\(version)")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Palette.muted)
+                    .accessibilityLabel("버전 \(version)")
+            }
         }.padding(.horizontal, 18).padding(.bottom, 25).background(Palette.sidebar)
     }
 

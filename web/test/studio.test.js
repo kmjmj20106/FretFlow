@@ -5,7 +5,11 @@ import * as ort from "onnxruntime-web";
 import { transcribeGuitar } from "../src/guitar-transcription.js";
 import { newProject, openProject, saveProject } from "../src/project.js";
 import { transcribe } from "../src/transcribe.js";
-import { RATE, stereoWave, waveInfo } from "../src/wave.js";
+import { RATE, monoSignal, stereoWave, waveInfo } from "../src/wave.js";
+import { exporter, importer } from "@coderline/alphatab";
+import { importNotation } from "../src/score-import.js";
+import { addAnchor, alignTime, scoreSeconds, scoreTick } from "../src/score-time.js";
+import { splitGuitar } from "../src/stereo-guitar.js";
 import { parseVideoURL } from "../src/youtube.js";
 
 const tone = Float32Array.from({length: RATE}, (_, i) =>
@@ -77,17 +81,54 @@ test("동시에 울리는 기타 화음을 한 타브 위치에 기록한다", a
     }).sort((a,b) => a-b);
     assert.deepEqual(pitches,expected);
 
-    const oneSided = stereoWave(new Float32Array(audio.length),audio);
-    const settings = {bpm:80,offset:0,tempoDetected:false};
-    const left = await transcribeGuitar(oneSided,oneSided,ort,session,()=>{},settings,"left");
-    const right = await transcribeGuitar(oneSided,oneSided,ort,session,()=>{},settings,"right");
-    assert.equal(left.notes.length,0);
-    assert.deepEqual(right.notes.map(note => note.frets),result.notes.map(note => note.frets));
-    const project = {...newProject("기타",2), tracks:["guitar"], scores:{guitar:right}, activeTab:"guitar"};
-    const files = new Map([["source",oneSided],["guitar",oneSided]]);
-    const restored = await openProject(await saveProject(project,files));
-    assert.equal(restored.project.scores.guitar.guitarChannel,"right");
+    for (const input of [stereoWave(new Float32Array(audio.length),audio),
+      stereoWave(audio,new Float32Array(audio.length))]) {
+      const automatic = await transcribeGuitar(input,input,ort,session,()=>{},{bpm:80,offset:0,tempoDetected:false});
+      assert.deepEqual(automatic.notes.map(note=>note.frets),result.notes.map(note=>note.frets));
+    }
+
+    const muted = new Float32Array(RATE*2);
+    for (let hit=0;hit<6;hit++) for (const midi of [40,47,52]) {
+      const frequency=2*Math.PI*440*2**((midi-69)/12), start=Math.round(RATE*(.2+hit*.1875));
+      for (let i=0;i<RATE*.15;i++) {
+        const t=i/RATE;
+        muted[start+i]+=.12*(Math.sin(frequency*t)+.5*Math.sin(2*frequency*t))*Math.min(t/.004,1)*Math.exp(-32*t);
+      }
+    }
+    const shortChords=stereoWave(muted,muted.map(value=>value*.85));
+    const shortScore=await transcribeGuitar(shortChords,shortChords,ort,session,()=>{},
+      {bpm:80,offset:0,tempoDetected:false});
+    assert.ok(shortScore.notes.filter(note=>note.palmMute&&note.chord==="E5"&&note.frets[0]===0&&note.frets[1]===2).length>=4);
   } finally {
     await session.release();
   }
+});
+
+test("Guitar Pro 악보와 영상 싱크점을 음원 없이 저장하고 다시 연다", async () => {
+  const sample=importer.ScoreLoader.loadAlphaTex('\\title "연습" \\tempo 80 . :8 (2.6 4.5) r 5.2 5.2 | :4 0.6 0.5 0.4 0.3');
+  const file = new File([new exporter.Gp7Exporter().export(sample)],"practice.gp");
+  const score=await importNotation(file);
+  assert.equal(score.scores.guitar.bpm,80);
+  assert.equal(score.scores.guitar.notes[0].frets.filter(fret=>fret!==null).length,2);
+  assert.equal(scoreSeconds(score.scores.guitar,16),3);
+  const first=addAnchor([],{score:0,video:2.0});
+  const both=addAnchor(first,{score:3,video:5.4});
+  assert.ok(Math.abs(alignTime(both,1.5)-3.7)<1e-9);
+  assert.ok(Math.abs(alignTime(both,3.7,true)-1.5)<1e-9);
+  assert.equal(addAnchor(both,{score:1,video:6}),null);
+  assert.equal(scoreTick(score.scores.guitar,3),16);
+  const project={...newProject(score.title,score.duration),...score,scoreOnly:true,activeTab:"guitar",
+    youtube:{id:"M7lc1UVf-VE",offset:0,selected:true,anchors:both}};
+  assert.deepEqual((await openProject(await saveProject(project,new Map()))).project,project);
+});
+
+test("명확하게 다른 스테레오 위치가 있을 때만 기타 트랙을 나눈다", async () => {
+  const wave=(frequency)=>Float32Array.from({length:RATE*2},(_,i)=>.28*Math.sin(i/RATE*frequency*2*Math.PI));
+  const l=wave(220), r=wave(660);
+  assert.equal(await splitGuitar(stereoWave(l,l)),null);
+  const [left,right]=await splitGuitar(stereoWave(l,r));
+  const power=signal=>signal.reduce((sum,value)=>sum+value**2,0);
+  const measure=async (blob,channel)=>power((await monoSignal(blob,4,channel)).signal);
+  assert.ok(await measure(left,"left") > 20*await measure(left,"right"));
+  assert.ok(await measure(right,"right") > 20*await measure(right,"left"));
 });

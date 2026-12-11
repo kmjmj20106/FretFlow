@@ -1,17 +1,20 @@
 {
   "name": "fretflow-web",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
+    "build:desktop": "node build.mjs --desktop",
     "test": "node --test",
     "start": "node serve.mjs"
   },
   "dependencies": {
+    "@coderline/alphatab": "1.9.0",
     "@zip.js/zip.js": "2.25.1",
     "fft.js": "4.0.4",
-    "onnxruntime-web": "1.24.3"
+    "onnxruntime-web": "1.24.3",
+    "pdfjs-dist": "6.5.438"
   },
   "devDependencies": {
     "esbuild": "0.28.2"

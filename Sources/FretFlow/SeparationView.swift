@@ -19,15 +19,19 @@ struct SeparationView: View {
                                   update: { model.updateScore($0, for: id) },
                                   save: { model.exportTab(id) }, savePDF: { model.exportTabPDF(id) },
                                   load: { model.importTab(id) }, close: model.closeTab,
-                                  saveProject: model.saveProject, transport: transport)
+                                  saveProject: model.saveProject, regenerate: { model.transcribe(track, regenerate: true) }, transport: transport)
                     .id(id)
                 }
                 .padding(20)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        Text("음원 분리").font(.system(size: 30, weight: .semibold))
-                            .accessibilityAddTraits(.isHeader)
+                        HStack {
+                            Text("음원 분리").font(.system(size: 30, weight: .semibold))
+                                .accessibilityAddTraits(.isHeader)
+                            Spacer()
+                            Button("로컬 악보 작업판", action: model.openLocalStudio).buttonStyle(AppButton())
+                        }
                         inputPanel
                         errorMessage
                         if model.work != nil { progressPanel }

@@ -12,7 +12,7 @@ import tempfile
 from zipfile import ZIP_STORED, ZipFile
 from separate_audio import MAX_SECONDS, decoder_paths, emit, progress, validate_duration
 
-TRACKS = frozenset(("guitar", "acoustic-guitar", "electric-guitar",
+TRACKS = frozenset(("guitar", "guitar-1", "guitar-2", "acoustic-guitar", "electric-guitar",
                     "electric-guitar-1", "electric-guitar-2", "electric-guitar-3",
                     "bass", "vocals", "drums", "keys"))
 MAX_AUDIO = 128 * 1024 * 1024

@@ -125,6 +125,9 @@ struct TabMeasure: View {
             if let chord = note.chord {
                 text(chord, x, 13, font: 8.5, color: color, serif: true)
             }
+            if note.palmMute == true && (index == 0 || events[index-1].palmMute != true) {
+                text("P.M.", x, 22, font: 6.5, color: muted, serif: true)
+            }
             let peers = onsets[note.tick, default: []]
             var lowest = staffBottom
             var highest = staffBottom

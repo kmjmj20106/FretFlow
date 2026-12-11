@@ -1,5 +1,6 @@
 import { pcm16, RATE, stereoWave, waveFile } from "./wave.js";
 import { transcribe } from "./transcribe.js";
+import { splitGuitar } from "./stereo-guitar.js";
 import { transcribeGuitar } from "./guitar-transcription.js";
 
 const MODEL_URL = "https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/49df9b6989cf2150840ea65b0bef77a2e471b678/htdemucs_6s_fp16weights.onnx";
@@ -127,6 +128,13 @@ async function separate(left,right) {
   const files=Object.fromEntries(HEADS.flatMap((id,i)=>id && output[i].energy>=minEnergy
     ? [[id,waveFile(output[i].parts,left.length)]] : []));
   if(!Object.keys(files).length) throw Error("분리할 수 있는 악기 소리가 없어요.");
+  if (files.guitar) {
+    report("기타의 스테레오 위치 확인 중",null);
+    const split=await splitGuitar(files.guitar,n=>report("기타 파트 분리 중",n));
+    if (split) {
+      [files["guitar-1"],files["guitar-2"]]=split;
+    }
+  }
   return files;
 }
 
@@ -140,7 +148,7 @@ self.onmessage = async ({data}) => {
       if (value.instrument === "guitar") {
         if (!guitarEngine) guitarEngine = loadGuitarEngine().catch(error=>{guitarEngine=null;throw error;});
         const {ort,session} = await guitarEngine;
-        result = await transcribeGuitar(value.wave,value.original,ort,session,progress,value.settings,value.channel);
+        result = await transcribeGuitar(value.wave,value.original,ort,session,progress,value.settings);
       } else {
         result = await transcribe(value.wave,value.original,value.instrument,progress);
       }

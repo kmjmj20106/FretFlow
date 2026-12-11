@@ -13,11 +13,13 @@ struct RhythmTabView<Transport: View>: View {
     let load: () -> Void
     let close: () -> Void
     let saveProject: () -> Void
+    let regenerate: () -> Void
     let transport: Transport
     @State private var following = true
     @State private var selected: UUID?
     @State private var tempoEntry = ""
     @State private var editing = false
+    @State private var confirmingRebuild = false
     @State private var grouped = [Int: [TabScoreNote]]()
 
     private var playTick: Int { score.tick(at: playhead) }
@@ -36,6 +38,9 @@ struct RhythmTabView<Transport: View>: View {
                     Menu("편집본") {
                         Button("불러오기", action: load)
                         Button("편집본 저장", action: save)
+                        if score.instrument == .guitar {
+                            Button("타브 다시 만들기") { confirmingRebuild = true }
+                        }
                     }.fixedSize()
                     Button("프로젝트 저장", action: saveProject)
                     Button("PDF 저장", action: savePDF).buttonStyle(AppButton(primary: true))
@@ -85,6 +90,11 @@ struct RhythmTabView<Transport: View>: View {
                     .onChange(of: jumpRequest) { _, _ in proxy.scrollTo(currentSystem, anchor: .top) }
                 }
             }
+        }
+        .confirmationDialog("이 트랙을 다시 분석할까요?", isPresented: $confirmingRebuild) {
+            Button("타브 다시 만들기", role: .destructive, action: regenerate)
+        } message: {
+            Text("현재 트랙에서 편집한 음표는 새 분석 결과로 바뀝니다.")
         }
         .onAppear { refresh() }
         .onChange(of: score) { _, _ in refresh() }
@@ -147,6 +157,9 @@ struct RhythmTabView<Transport: View>: View {
                     Toggle("슬라이드", isOn: Binding(get: { note.slide }, set: { value in
                         edit(note.id) { $0.slide = value }
                     }))
+                    Toggle("팜뮤트", isOn: Binding(get: { note.palmMute ?? false }, set: { value in
+                        edit(note.id) { $0.palmMute = value }
+                    }))
                     Spacer()
                     ForEach(note.frets.indices.reversed(), id: \.self) { string in
                         Picker("\(score.instrument.stringNames[string])", selection: Binding(
@@ -208,6 +221,7 @@ struct RhythmTabView<Transport: View>: View {
                 ForEach(notes) { note in
                     Button {
                         selected = note.id
+                        editing = true
                         seek(score.time(for: note.tick) + 0.001)
                     } label: {
                         Rectangle().fill(.clear).contentShape(Rectangle())

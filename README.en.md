@@ -11,13 +11,17 @@ Use the practice studio to identify chords, find playable fingerings, and try th
 ## Using the web app
 
 1. [Open FretFlow](https://fretflow-web.vercel.app) and select an audio file up to eight minutes long. Support for WAV, MP3, M4A and FLAC depends on the browser.
-2. Click **분리 시작 (Separate)**. The web model estimates guitar, bass, vocals, drums and piano. **선택 WAV 저장 (Save Selected WAV)** downloads the checked tracks. Acoustic and electric guitars share one stem. The first run downloads a 136 MB model.
-3. Click **타브 만들기 (Create Tab)** on a guitar or bass track. Automatic guitar transcription supports simultaneous notes. Edit notes, frets and tempo, and follow the score as the source or selected tracks play. If a guitar comes through more clearly on one side, choose left or right under **분석 채널 (Analysis Channel)** and click **타브 다시 만들기 (Regenerate Tab)**. The channel choice is stored with the project.
+2. Click **분리 시작 (Separate)**. The web model estimates guitar, bass, vocals, drums and piano. **선택 WAV 저장 (Save Selected WAV)** downloads the checked tracks. The web separator estimates one guitar stem and can split it when it detects strongly distinct left and right positions. The first run downloads a 136 MB model.
+3. Click **타브 만들기 (Create Tab)** on a guitar or bass track. Automatic guitar transcription supports simultaneous notes. Edit notes, frets and tempo, and follow the score as the source or selected tracks play. Guitar transcription automatically analyzes both channels. Use **타브 다시 만들기 (Regenerate Tab)** to rebuild an existing score. **P.M.** marks probable palm muting and can be edited.
 4. Click **PDF 저장 (Save PDF)** and select **Save as PDF** in the print dialog. **프로젝트 저장 (Save Project)** downloads a `.fretflow` file with the source audio, stems, edits and playback position. Reopen it with **프로젝트 열기 (Open Project)**.
 
 Open **YouTube 링크 (YouTube Link)** to play a video. After transcribing a local copy of the song, select **YouTube** as the playback source to follow the score or click a measure to seek the video. If the video has a separate intro, enter its length under **영상 시작 차이(초) (Video Offset)**. Projects retain the link and offset.
 
 The web app uses the official YouTube player. Separation and transcription run on the selected local audio file. Live microphone chord recognition and the tuner are available in the macOS app.
+
+Use **악보 열기 (Open Score)** to import editable Guitar Pro or MusicXML for guitar and bass. Use expanded repeats and a constant time signature. PDF scores are displayed as original pages. After opening a YouTube video, align a measure or PDF page to the video’s current time. Projects retain these synchronization points.
+
+In the macOS app, **로컬 악보 작업판 (Local Score Studio)** starts the same editor on your Mac. The native separation interface uses the updated guitar transcription engine too.
 
 To run the web app from source with Node.js 22 or later, run the following and open [the local app](http://localhost:4178).
 

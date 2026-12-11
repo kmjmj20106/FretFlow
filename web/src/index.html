@@ -32,6 +32,8 @@
     <div class="toolbar">
       <button id="open-audio" type="button">음원 열기</button>
       <input id="audio-file" type="file" accept="audio/*,.flac" aria-label="음원 선택" hidden>
+      <button id="open-score" type="button">악보 열기</button>
+      <input id="score-file" type="file" accept=".xml,.musicxml,.mxl,.gp,.gp3,.gp4,.gp5,.gpx,.gp7,.gp8,.pdf" hidden>
       <button id="open-project" type="button">프로젝트 열기</button>
       <input id="project-file" type="file" accept=".fretflow" aria-label="프로젝트 파일 선택" hidden>
       <button id="save" type="button">프로젝트 저장</button>
@@ -58,6 +60,12 @@
             <div class="video-actions">
               <a id="youtube-link" target="_blank" rel="noopener">YouTube에서 열기 ↗</a>
               <button id="remove-video" type="button">해제</button>
+            </div>
+            <div id="anchor-controls" hidden>
+              <label><span id="sync-position-label">마디</span> <input id="sync-position" type="number" min="1" value="1"></label>
+              <button id="set-anchor" type="button">영상 시각에 맞추기</button>
+              <button id="clear-anchors" type="button" hidden>싱크점 지우기</button>
+              <output id="anchor-count"></output>
             </div>
             <label id="video-sync" hidden>영상 시작 차이(초) <input id="video-offset" type="number" min="-600" max="600" step=".01" value="0" aria-describedby="youtube-help"></label>
           </div>
@@ -90,9 +98,8 @@
             <label class="check-control"><input id="follow" type="checkbox" checked> 재생 따라가기</label>
           </div>
           <div class="score-actions">
-            <label id="guitar-channel-control" class="control" hidden>분석 채널
-              <select id="guitar-channel"><option value="mix">전체</option><option value="left">왼쪽</option><option value="right">오른쪽</option></select>
-            </label>
+            <button id="undo" type="button">실행 취소</button>
+            <button id="redo" type="button">다시 실행</button>
             <button id="regenerate" type="button" hidden>타브 다시 만들기</button>
             <button id="add" type="button">음표 추가</button>
             <button id="print" type="button">PDF 저장</button>
@@ -101,12 +108,20 @@
             <label class="control">줄 <select id="string"></select></label>
             <label class="control">프렛 <input id="fret" type="number" min="0" max="24" value="0"></label>
             <label class="control">길이 <select id="length"></select></label>
+            <label class="check-control"><input id="palm-mute" type="checkbox"> 팜뮤트</label>
+            <button id="clear-string" type="button">줄 지우기</button>
             <label class="check-control"><input id="slide" type="checkbox"> 슬라이드</label>
             <button id="prev" type="button" aria-label="16분음표 한 칸 앞으로">−16분</button>
             <button id="next" type="button" aria-label="16분음표 한 칸 뒤로">+16분</button>
             <button id="delete" class="delete" type="button">삭제</button>
           </div>
         </div>
+      </div>
+      <div id="pdf-controls" hidden>
+        <button id="pdf-previous" type="button">이전 쪽</button>
+        <output id="pdf-position"></output>
+        <button id="pdf-next" type="button">다음 쪽</button>
+        <label class="check-control"><input id="pdf-follow" type="checkbox" checked> 영상 따라가기</label>
       </div>
       <div id="sheet" class="sheet" role="region" aria-label="타브 악보" tabindex="0"></div>
     </section>

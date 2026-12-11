@@ -11,6 +11,7 @@ cp "$BIN_DIR/FretFlow" "$APP_DIR/Contents/MacOS/FretFlow"
 cp "$BIN_DIR/FretServer" "$APP_DIR/Contents/MacOS/FretServer"
 cp "$PROJECT_DIR/scripts/setup-separation.sh" "$PROJECT_DIR/scripts/separate_audio.py" "$APP_DIR/Contents/Resources/Separation/"
 cp "$PROJECT_DIR/scripts/project_archive.py" "$APP_DIR/Contents/Resources/Separation/"
+bash "$PROJECT_DIR/scripts/bundle-studio.sh" "$PROJECT_DIR" "$APP_DIR"
 cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -20,8 +21,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIdentifier</key><string>com.fretflow.guitar</string>
   <key>CFBundleExecutable</key><string>FretFlow</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.8.2</string>
-  <key>CFBundleVersion</key><string>15</string>
+  <key>CFBundleShortVersionString</key><string>0.9.0</string>
+  <key>CFBundleVersion</key><string>16</string>
   <key>CFBundleDocumentTypes</key><array><dict>
     <key>CFBundleTypeName</key><string>FretFlow 프로젝트</string>
     <key>CFBundleTypeRole</key><string>Editor</string>

@@ -18,4 +18,4 @@ const server=createServer(async (req,res)=>{
     createReadStream(filename).pipe(res);
   } catch { res.writeHead(404).end(); }
 });
-server.listen(Number(process.env.FRETFLOW_WEB_PORT||4178),"127.0.0.1",()=>console.log(server.address()));
+server.listen(Number(process.env.FRETFLOW_WEB_PORT||4178),"127.0.0.1",()=>console.log(JSON.stringify(server.address())));

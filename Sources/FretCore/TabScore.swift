@@ -80,6 +80,7 @@ public struct TabScoreNote: Identifiable, Codable, Equatable, Sendable {
     public var chord: String?
     public var frets: [Int?]
     public var slide: Bool
+    public var palmMute: Bool?
 
     public init(tick: Int, length: Int, chord: String? = nil, frets: [Int?], slide: Bool = false) {
         id = UUID()

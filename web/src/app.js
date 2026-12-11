@@ -1,12 +1,14 @@
 import { newProject, openProject, saveProject, saveTracks } from "./project.js";
 import { MAX_SECONDS, RATE } from "./wave.js";
+import { openPDF, paintPDF } from "./pdf-score.js";
+import { addAnchor, alignTime, scoreSeconds, scoreTick } from "./score-time.js";
 import { mountVideo, parseVideoURL, VIDEO_OFFSET_LIMIT, watchURL } from "./youtube.js";
 
 if (crossOriginIsolated && !("credentialless" in HTMLIFrameElement.prototype) && location.pathname !== "/watch") {
     location.replace("/watch" + location.search + location.hash);
 }
 const $ = id => document.getElementById(id);
-const labels = {bass:"베이스",guitar:"기타", "electric-guitar":"일렉기타", "acoustic-guitar":"통기타", keys:"피아노", vocals:"보컬", drums:"드럼"};
+const labels = {bass:"베이스",guitar:"기타","guitar-1":"기타 왼쪽","guitar-2":"기타 오른쪽", "electric-guitar":"일렉기타", "acoustic-guitar":"통기타", keys:"피아노", vocals:"보컬", drums:"드럼"};
 const fretted = id => id === "bass" || id.includes("guitar");
 const name = id => labels[id] || id.replace("electric-guitar-", "일렉기타 ");
 const lengths = [1,2,3,4,6,8,12,16];
@@ -16,8 +18,11 @@ const tuning = {bass:[28,33,38,43],guitar:[40,45,50,55,59,64]};
 let project = null, busy = false, selected = null;
 let files = new Map(), urls = new Map(), worker, job, nextJob = 0, operation;
 let players = [], playhead = 0, moving = false, clockFrame = 0, lastSystem = -1;
-let selectedString = 0, channelSettingsScore;
+let selectedString = 0;
 let video = null, screenMeasures = 4, printing = false;
+let pdfDocument = null, pdfRender = 0;
+const undoHistory = new WeakMap();
+const scoreFile = /\.(?:xml|musicxml|mxl|gp[34578x]?|pdf)$/i;
 
 function link(id) { return urls.get(id); }
 function status(text) {
@@ -85,7 +90,9 @@ async function decode(file) {
     } finally { await ctx.close(); }
 }
 
-function swapProject(manifest, audioFiles) {
+function swapProject(manifest, audioFiles, document = null) {
+    if (pdfDocument && pdfDocument!==document) pdfDocument.destroy().catch(()=>{});
+    pdfDocument = document;
     for(const url of urls.values())URL.revokeObjectURL(url);
     files=audioFiles;
     urls=new Map([...files].map(([id,file])=>[id,URL.createObjectURL(file)]));
@@ -109,28 +116,47 @@ async function request(op, data) {
             const wav=await audioTask("wave",{left,right},[left.buffer,right.buffer]);
             swapProject(newProject(data.name.replace(/\.[^.]+$/,""),duration),new Map([["source",wav]]));
             if (video?.player) video.player.seekTo(Math.max(0, video.offset), true);
+        } else if(op==="score") {
+            if (/\.pdf$/i.test(data.name)) {
+                const pdf=await openPDF(data);
+                const title=data.name.replace(/\.pdf$/i,"");
+                swapProject({...newProject(title,MAX_SECONDS), scoreOnly:true,pdfPages:pdf.numPages,pdfPage:1},
+                    new Map([["score.pdf",data]]),pdf);
+            } else {
+                const notation=await (await import("./score-import.js")).importNotation(data);
+                swapProject({...newProject(notation.title,notation.duration),...notation,scoreOnly:true,
+                    activeTab:notation.tracks[0]},new Map());
+            }
+            if (video) { video.selected=true; video.anchors=[]; }
+            updateTransport();
         } else if(op==="project") {
             const restored=await openProject(data,n=>progress("프로젝트 읽는 중",n));
+            const pdf=restored.project.pdfPages ? await openPDF(restored.files.get("score.pdf")) : null;
+            if (pdf && pdf.numPages!==restored.project.pdfPages) {
+                await pdf.destroy();
+                throw Error("PDF 악보의 페이지 수가 달라요.");
+            }
             closeVideo();
-            swapProject(restored.project,restored.files);
+            swapProject(restored.project,restored.files,pdf);
             if (project.youtube) openVideo(project.youtube);
         } else if(op==="separate") {
             const source=files.get("source");
             const {left,right}=await decode(source);
             const output=await audioTask("separate",{left,right},[left.buffer,right.buffer]);
             const tracks=Object.keys(output);
-            swapProject({...project,tracks,selectedTracks:tracks,scores:{},activeTab:null,playhead:0,
+            const selectedTracks=output["guitar-1"]&&output["guitar-2"]?tracks.filter(id=>id!=="guitar"):tracks;
+            swapProject({...project,tracks,selectedTracks,scores:{},activeTab:null,playhead:0,
                 playOriginal:false},new Map([["source",source],...Object.entries(output)]));
         } else if(op==="transcribe") {
             const id=data.id;
             const score=await audioTask("transcribe",{wave:files.get(id),original:files.get("source"),
-                instrument:id==="bass"?"bass":"guitar",settings:data.settings,channel:data.channel});
+                instrument:id==="bass"?"bass":"guitar",settings:data.settings});
             project.scores[id]=score;
             project.activeTab=id;
             selected=null;
             render();
         } else if(op==="save") {
-            const youtube = video ? {id:video.id, offset:video.offset, selected:video.selected} : null;
+            const youtube = video ? {id:video.id, offset:video.offset, selected:video.selected, anchors:video.anchors} : null;
             const blob=await saveProject({...project,playhead,youtube},files,n=>progress("프로젝트 저장 중",n));
             downloadBlob(blob,fileName(project.title,".fretflow"));
         } else if(op==="export") {
@@ -156,47 +182,64 @@ function buttons() {
     $("save").disabled = busy || !project;
     $("export-tracks").disabled = busy || !project?.selectedTracks.length;
     $("regenerate").disabled = busy;
-    $("guitar-channel").disabled = busy;
+    $("tempo").disabled = busy||Boolean(project?.scoreOnly);
     $("export-tracks").hidden = !project?.tracks.length;
     $("cancel").hidden = !(job && (operation==="separate" || operation==="transcribe"));
     $("tracks").querySelectorAll("button").forEach(button=>button.disabled=busy);
-    $("separate").disabled = busy || !project;
+    $("separate").disabled = busy || !files.has("source");
     $("youtube-url").disabled = busy;
     $("youtube-form").querySelector("button").disabled = busy;
     $("remove-video").disabled = busy;
     const kind = sourceKind();
     $("play").disabled = busy || (kind === "youtube" ? !video?.player
-        : !project || (kind === "tracks" && !project.selectedTracks.length));
+        : !files.has("source") || (kind === "tracks" && !project.selectedTracks.length));
     $("seek").disabled = busy || !duration();
     $("speed").disabled = busy || !duration();
-    $("source").disabled = busy || !project || (!project.tracks.length && !video);
+    $("source").disabled = busy || !files.has("source") || (!project.tracks.length && !video);
+    $("set-anchor").disabled = !video?.player;
 }
 function render() {
     updateTransport();
     $("project-title").textContent = project?.title || "음원 분리와 타브";
-    $("project-info").textContent = project ? format(project.duration) + " · " + (project.tracks.length
-        ? "분리 트랙 " + project.tracks.length + "개" : "원본 음원") : "최대 8분 · 음원은 이 기기에서 처리";
+    $("project-info").textContent = project?.pdfPages ? "PDF 악보 · "+project.pdfPages+"쪽"
+        : project?.scoreOnly ? "가져온 타브 · "+project.tracks.length+"파트"
+        : project ? format(project.duration) + " · " + (project.tracks.length
+            ? "분리 트랙 " + project.tracks.length + "개" : "원본 음원") : "최대 8분 · 음원은 이 기기에서 처리";
     const tracks = $("tracks");
     tracks.replaceChildren();
     const trackCount = project?.tracks.length ?? 0;
     $("tracks-empty").hidden = trackCount > 0;
+    $("tracks-empty").textContent = project?.pdfPages?"영상과 동기화할 PDF 악보가 열렸어요.":"음원 분리를 시작하면 악기별 트랙이 여기에 표시돼요.";
     $("track-count").hidden = trackCount === 0;
     $("track-count").textContent = String(trackCount);
     for (const id of project?.tracks ?? []) {
         const row = document.createElement("div");
         row.className = "track";
-        const label = document.createElement("label");
-        const check = document.createElement("input");
-        check.type = "checkbox"; check.checked = project.selectedTracks.includes(id);
-        check.onchange = () => {
-            const wasPlaying = moving;
-            if (sourceKind() === "tracks") pause();
-            project.selectedTracks = project.selectedTracks.filter(value => value !== id);
-            if (check.checked) project.selectedTracks.push(id);
-            buttons();
-            if (wasPlaying && sourceKind() === "tracks") play();
-        };
-        label.append(check, " " + name(id));
+        const label = document.createElement(project.scoreOnly?"strong":"label");
+        if (!project.scoreOnly) {
+            const check = document.createElement("input");
+            check.type = "checkbox"; check.checked = project.selectedTracks.includes(id); check.dataset.trackCheckbox=id;
+            check.onchange = () => {
+                const wasPlaying = moving;
+                if (sourceKind() === "tracks") pause();
+                project.selectedTracks = project.selectedTracks.filter(value => value !== id);
+                if (check.checked) {
+                    const base=id.replace(/-\d+$/,"");
+                    if (id===base && base.includes("guitar")) {
+                        project.selectedTracks=project.selectedTracks.filter(value=>!value.startsWith(id+"-"));
+                    } else if (id!==base) project.selectedTracks=project.selectedTracks.filter(value=>value!==base);
+                    project.selectedTracks.push(id);
+                    for(const row of tracks.querySelectorAll("[data-track-checkbox]")) {
+                        row.checked=project.selectedTracks.includes(row.dataset.trackCheckbox);
+                    }
+                }
+                buttons();
+                if (wasPlaying && sourceKind() === "tracks") play();
+            };
+            label.append(check);
+        }
+        const labelName=id==="guitar"&&project.tracks.includes("guitar-1")?"기타 전체":name(id);
+        label.append(" " + (project.scores[id]?.trackName || labelName));
         row.append(label);
         if (fretted(id)) {
             const tab = document.createElement("button");
@@ -208,36 +251,44 @@ function render() {
             };
             row.append(tab);
         }
-        const wav = document.createElement("a");
-        wav.href = link(id); wav.download = fileName(project.title, "-" + id + ".wav"); wav.textContent = "WAV";
-        row.append(wav);
+        if (files.has(id)) {
+            const wav = document.createElement("a");
+            wav.href = link(id); wav.download = fileName(project.title, "-" + id + ".wav"); wav.textContent = "WAV";
+            row.append(wav);
+        }
         tracks.append(row);
     }
     renderScore();
 }
 
 function sourceKind() {
-    if (video && (!project || video.selected)) return "youtube";
-    return project && !project.playOriginal ? "tracks" : "original";
+    if (video && (!files.has("source") || video.selected)) return "youtube";
+    return files.has("source") && !project.playOriginal ? "tracks" : "original";
 }
 
-function duration() { return project?.duration ?? video?.player?.getDuration() ?? 0; }
+function duration() {
+    const videoDuration=video?.player?.getDuration();
+    return project?.pdfPages ? videoDuration||0 : project?.duration ?? videoDuration ?? 0;
+}
+function videoTime(time,inverse=false) {
+    return alignTime(project?.pdfPages?[]:video.anchors,time,inverse,video.offset);
+}
 
 function updateTransport() {
     const source = $("source");
-    source.options[0].disabled = !project;
-    source.options[1].disabled = !project?.tracks.length;
+    source.options[0].disabled = !files.has("source");
+    source.options[1].disabled = !files.has("source") || !project?.tracks.length;
     source.options[2].hidden = !video;
     source.options[2].disabled = !video;
     source.value = sourceKind();
-    $("video-sync").hidden = !project || !video;
+    $("video-sync").hidden = !project || !video || Boolean(project.pdfPages);
+    updateAnchorControls();
     $("speed").value = String(sourceKind() === "youtube" ? video?.speed ?? 1 : project?.speed ?? 1);
     $("seek").max = duration() || 1;
     sync();
 }
 function format(t) { const n = Math.floor(t); return Math.floor(n/60) + ":" + String(n%60).padStart(2,"0"); }
-function timing(score) { return 15 / score.bpm; }
-function tick() { const score = projectScore(); return score ? Math.max(0, Math.floor((playhead-score.offset)/timing(score))) : 0; }
+function tick() { const score = projectScore(); return score ? scoreTick(score,playhead) : 0; }
 
 function setPlaying(value) {
     moving = value;
@@ -264,7 +315,7 @@ async function play() {
         video.player.playVideo();
         return;
     }
-    if (!project) return;
+    if (!files.has("source")) return;
     const ids = project.playOriginal ? ["source"] : project.selectedTracks;
     if (!ids.length) return;
     if (playhead > project.duration - .02) playhead = 0;
@@ -299,7 +350,7 @@ async function play() {
 }
 function seek(t) {
     playhead = Math.max(0, Math.min(duration(), t));
-    if (sourceKind() === "youtube" && video?.player) video.player.seekTo(Math.max(0, playhead + video.offset), true);
+    if (sourceKind() === "youtube" && video?.player) video.player.seekTo(Math.max(0, videoTime(playhead)), true);
     for (const audio of players) if (audio.readyState) audio.currentTime = playhead;
     sync(true);
 }
@@ -324,9 +375,9 @@ function closeVideo() {
     buttons();
 }
 
-function openVideo({id, start = 0, offset = 0, selected = true}) {
+function openVideo({id, start = 0, offset = 0, selected = true, anchors = []}) {
     closeVideo();
-    const entry = {id, offset, selected, speed:1, controller:new AbortController()};
+    const entry = {id, offset, selected, anchors, speed:1, controller:new AbortController()};
     video = entry;
     $("video-details").open = true;
     $("youtube-panel").hidden = false;
@@ -350,9 +401,9 @@ function openVideo({id, start = 0, offset = 0, selected = true}) {
             if (video !== entry) return;
             entry.player = player;
             videoStatus("");
-            if (start) playhead = Math.max(0, start - offset);
-            if (playhead || offset) {
-                const position = Math.max(0, playhead + offset);
+            if (start) playhead = Math.max(0, videoTime(start,true));
+            if (playhead || offset || anchors.length&&!project?.pdfPages) {
+                const position = Math.max(0, videoTime(playhead));
                 player.cueVideoById({videoId:id, startSeconds:position});
             }
             updateTransport();
@@ -369,8 +420,8 @@ function openVideo({id, start = 0, offset = 0, selected = true}) {
                 buttons();
                 const advance = () => {
                     if (!moving || video !== entry || sourceKind() !== "youtube") return;
-                    const time = entry.player.getCurrentTime() - entry.offset;
-                    if (project && time >= project.duration) {
+                    const time = videoTime(entry.player.getCurrentTime(),true);
+                    if (project && !project.pdfPages && time >= project.duration) {
                         playhead = project.duration;
                         pause();
                         sync();
@@ -384,7 +435,7 @@ function openVideo({id, start = 0, offset = 0, selected = true}) {
             } else if (sourceKind() === "youtube") {
                 if (state === 0 || state === 2 || state === 5) {
                     pause(false);
-                    playhead = Math.max(0, Math.min(duration(), entry.player.getCurrentTime() - entry.offset));
+                    playhead = Math.max(0, Math.min(duration(), videoTime(entry.player.getCurrentTime(),true)));
                 }
                 updateTransport();
                 buttons();
@@ -397,6 +448,43 @@ function openVideo({id, start = 0, offset = 0, selected = true}) {
     }, entry.controller.signal).catch(() => error("YouTube 플레이어에 연결하지 못했어요."));
 }
 
+function updateAnchorControls() {
+    const score=projectScore(), pdf=project?.pdfPages;
+    $("anchor-controls").hidden=!video||!(score||pdf);
+    $("sync-position-label").textContent=pdf?"PDF 쪽":"마디";
+    const input=$("sync-position");
+    input.max=pdf||Math.max(1,score?Math.ceil((scoreTick(score,score.duration-.0001)+1)/(score.beatsPerBar*4)):1);
+    if (pdf) input.value=project.pdfPage;
+    const count=video?.anchors.length??0;
+    $("clear-anchors").hidden=!count;
+    $("anchor-count").value=count?count+"개 싱크점":"";
+}
+
+async function renderPDF() {
+    const render=++pdfRender;
+    const page=project.pdfPage;
+    $("pdf-position").value=page+" / "+project.pdfPages;
+    $("pdf-previous").disabled=page<=1;
+    $("pdf-next").disabled=page>=project.pdfPages;
+    try {
+        const canvas=await paintPDF(pdfDocument,page);
+        if (render===pdfRender && project?.pdfPages) $("sheet").replaceChildren(canvas);
+    } catch {
+        if (render===pdfRender && project?.pdfPages) status("PDF 페이지를 표시할 수 없어요.");
+    }
+}
+
+function setPDFPage(page) {
+    if (!project?.pdfPages) return;
+    const next=Math.max(1,Math.min(project.pdfPages,page));
+    if (next!==project.pdfPage) {
+        project.pdfPage=next;
+        $("sheet").scrollTop=0;
+        updateAnchorControls();
+        renderPDF();
+    }
+}
+
 function svg(tag, attrs={}, content="") {
     const el = document.createElementNS("http://www.w3.org/2000/svg",tag);
     for (const [key,value] of Object.entries(attrs)) el.setAttribute(key,value);
@@ -407,8 +495,9 @@ const measureEnd = 207;
 const measureStart = leading => leading ? 32 : 7;
 const measuresPerSystem = score => Math.min(printing ? 4 : screenMeasures, score.beatsPerBar > 4 ? 3 : 4);
 
-function staffIndex(instrument, string, fret) {
-    const midi = tuning[instrument][string] + fret + 12;
+function staffIndex(score, string, fret) {
+    const instrument=score.instrument;
+    const midi = (score.tuning??tuning[instrument])[string] + fret + 12;
     const diatonic = [0,0,1,1,2,3,3,4,4,5,5,6];
     const bottomLine = instrument === "bass" ? 18 : 30;
     return (Math.floor(midi/12)-1)*7 + diatonic[midi%12] - bottomLine;
@@ -432,33 +521,43 @@ function measure(score, bar, notes, first, top) {
         line(0,27,0,bottom);
         text(8,17,String(bar+1),9);
         text(11,49,score.instrument==="bass"?"𝄢":"𝄞",27);
-        if(bar===0) { text(23,37,String(score.beatsPerBar),12); text(23,48,"4",12); }
+        if(bar===0) { text(23,37,String(score.meter?.beats??score.beatsPerBar),12); text(23,48,String(score.meter?.unit??4),12); }
         view.append(svg("rect",{x:4,y:88,width:10,height:24,fill:"white"}));
         ["T","A","B"].forEach((letter,index)=>text(9,95+index*7,letter,8));
     }
-    let previous = [];
+    const stems=[];
+    let previous = [], previousMuted=false;
     for(const note of notes) {
         const local=note.tick%ticks, x=pos(local);
         const target = svg("g",{role:"button",tabindex:"0","aria-label":"마디 "+(bar+1)+" 음표",
                                 class:note.id===selected?"selected":""});
         target.append(svg("rect",{x:x-step*.45,y:top,width:step*.9,height:bottom-top+10,fill:"transparent"}));
-        const pick = () => { selected = note.id; selectedString = Math.max(0,note.frets.findIndex(f=>f!==null));
-            seek(score.offset+note.tick*timing(score)); renderScore(); };
+        const pick = (event) => {
+            selected = note.id;
+            selectedString = Math.max(0,note.frets.findIndex(f=>f!==null));
+            if (event.type==="click") {
+                const box=view.getBoundingClientRect(), y=top+(event.clientY-box.top)*(138-top)/box.height;
+                if (y>=89 && y<=bottom+4) selectedString=Math.max(0,Math.min(strings.length-1,strings.length-1-Math.round((y-93)/7)));
+            }
+            seek(scoreSeconds(score,note.tick)); renderScore();
+        };
         target.addEventListener("click",pick);
-        target.addEventListener("keydown",ev=>{if(ev.key==="Enter"||ev.key===" "){ev.preventDefault();pick();}});
+        target.addEventListener("keydown",ev=>{if(ev.key==="Enter"||ev.key===" "){ev.preventDefault();pick(ev);}});
         if(note.chord) text(x,13,note.chord,10);
+        if(note.palmMute&&!previousMuted) text(x,86,"P.M.",7);
+        previousMuted=Boolean(note.palmMute);
         const ys = [];
         note.frets.forEach((fret,string)=>{
             if(fret===null)return;
             const row=93+(strings.length-1-string)*7;
-            const pc=(tuning[score.instrument][string]+fret)%12;
-            const staff=staffIndex(score.instrument,string,fret);
+            const pc=((score.tuning??tuning[score.instrument])[string]+fret)%12;
+            const staff=staffIndex(score,string,fret);
             const y=51-staff*3;
             ys.push(y);
             if(note.slide&&previous[string]) line(previous[string].x+4,row+3,x-4,row-3,"#171717","1.1");
             previous[string]={x,fret};
             target.append(svg("rect",{x:x-5,y:row-4,width:10,height:8,fill:"white"}));
-            target.append(svg("text",{x,y:row+2.7,"font-size":9.2,"text-anchor":"middle"},String(fret)));
+            target.append(svg("text",{x,y:row+2.7,"font-size":9.2,"text-anchor":"middle"},note.deadStrings?.includes(string)?"x":String(fret)));
             for(let i=-2;i>=staff;i-=2) line(x-4,51-i*3,x+4,51-i*3);
             for(let i=10;i<=staff;i+=2) line(x-4,51-i*3,x+4,51-i*3);
             if([1,3,6,8,10].includes(pc)) text(x-6,y+2.5,"♯",8);
@@ -467,17 +566,50 @@ function measure(score, bar, notes, first, top) {
         });
         if(ys.length&&note.length<16) {
             const low=Math.max(...ys), high=Math.min(...ys);
-            line(x+2,low,x+2,high-11);
-            if(note.length<=3) line(x+2,high-11,x+6,high-7,"black","1.5");
-            if(note.length===1) line(x+2,high-8,x+6,high-4,"black","1.4");
+            stems.push({x:x+2,low,high:high-11,tick:local,length:note.length});
         }
         view.append(target);
     }
-    if(!notes.length) { line(102,36,111,36,"black","3"); }
+    for(let i=0;i<stems.length;) {
+        const first=stems[i];
+        let end=i+1;
+        while(first.length<=2 && end<stems.length && stems[end].length<=2
+            && Math.floor(first.tick/4)===Math.floor(stems[end].tick/4)
+            && stems[end-1].tick+stems[end-1].length===stems[end].tick) end++;
+        const group=stems.slice(i,end);
+        const beam=Math.min(...group.map(stem=>stem.high));
+        for(const stem of group) line(stem.x,stem.low,stem.x,beam);
+        if(group.length>1) {
+            line(first.x,beam,group.at(-1).x,beam,"black","2");
+            group.forEach((stem,index)=>{
+                if(stem.length!==1) return;
+                const next=group[index+1], previous=group[index-1];
+                if(next?.length===1) line(stem.x,beam+3,next.x,beam+3,"black","1.4");
+                else if(previous?.length!==1) line(stem.x,beam+3,stem.x+(next?4:-4),beam+3,"black","1.4");
+            });
+        } else if(first.length<=3) {
+            line(first.x,beam,first.x+4,beam+4,"black","1.5");
+            if(first.length===1) line(first.x,beam+3,first.x+4,beam+7,"black","1.4");
+        }
+        i=end;
+    }
+    if(!notes.length) line(102,36,111,36,"black","3");
+    else {
+        const occupied=Array(ticks).fill(false);
+        for (const note of notes) for(let i=note.tick%ticks;i<Math.min(ticks,note.tick%ticks+note.length);i++) occupied[i]=true;
+        for(let from=0;from<ticks;) {
+            if(occupied[from]) { from++; continue; }
+            const rest=[8,4,2,1].find(length=>from%length===0&&from+length<=ticks&&occupied.slice(from,from+length).every(value=>!value));
+            const x=pos(from);
+            if(rest===8) line(x-3,39,x+3,39,"black","2.5");
+            else text(x,45,{4:"𝄽",2:"𝄾",1:"𝄿"}[rest],12);
+            from+=rest;
+        }
+    }
     view.addEventListener("click",ev=>{
         if(ev.target.closest('[role="button"]'))return;
         const r=view.getBoundingClientRect(), c=(ev.clientX-r.left)*214/r.width;
-        seek(score.offset+(bar*ticks+Math.min(ticks-1,Math.max(0,Math.trunc((c-start)/step))))*timing(score));
+        seek(scoreSeconds(score,bar*ticks+Math.min(ticks-1,Math.max(0,Math.trunc((c-start)/step)))));
     });
     return view;
 }
@@ -486,13 +618,11 @@ function renderScore() {
     const previousScroll=sheet.scrollTop;
     $("score-controls").hidden=!score;
     const guitar = score?.instrument === "guitar";
-    $("regenerate").hidden = !guitar;
-    $("guitar-channel-control").hidden = !guitar;
-    if (score !== channelSettingsScore) {
-        $("guitar-channel").value = score?.guitarChannel ?? "mix";
-        channelSettingsScore = score;
-    }
+    $("regenerate").hidden = !guitar || Boolean(project?.scoreOnly);
+    $("pdf-controls").hidden=!project?.pdfPages;
     sheet.replaceChildren();
+    updateAnchorControls();
+    if (project?.pdfPages) { renderPDF(); return; }
     if (!score) {
         const empty = document.createElement("div");
         empty.className = "sheet-empty";
@@ -510,14 +640,14 @@ function renderScore() {
     page.className = "score-page";
     const title=document.createElement("h2"); title.textContent=project.title;
     const meta=document.createElement("p"); meta.className="meta";
-    meta.textContent=name(project.activeTab)+" 타브 · "+score.bpm+" BPM · "+score.beatsPerBar+"/4";
+    meta.textContent=(score.trackName||name(project.activeTab))+" 타브 · "+score.bpm+" BPM · "+(score.meter?score.meter.beats+"/"+score.meter.unit:score.beatsPerBar+"/4");
     page.append(title,meta);
     sheet.append(page);
     $("tempo").value=score.bpm;
     $("offset").value=score.offset.toFixed(3);
     const ticks=score.beatsPerBar*4, perSystem=measuresPerSystem(score);
     const groups=new Map();
-    let end=Math.ceil((score.duration-score.offset)/timing(score));
+    let end=scoreTick(score,score.duration-.0001)+1;
     score.notes.sort((a,b)=>a.tick-b.tick);
     for(const note of score.notes){
         const index=Math.floor(note.tick/ticks);
@@ -532,7 +662,7 @@ function renderScore() {
         for (let index=bar; index<Math.min(bars,bar+perSystem); index++) {
             for (const note of groups.get(index) ?? []) {
                 note.frets.forEach((fret,string) => {
-                    if (fret !== null) top = Math.min(top, 31-staffIndex(score.instrument,string,fret)*3);
+                    if (fret !== null) top = Math.min(top, 31-staffIndex(score,string,fret)*3);
                 });
             }
         }
@@ -543,6 +673,7 @@ function renderScore() {
         page.append(system);
     }
     updateEditor();
+    updateUndo();
     sheet.scrollTop=previousScroll;
     lastSystem=-1;
     sync();
@@ -552,6 +683,14 @@ function sync(jump=false) {
     $("seek").value=Math.min(total, playhead);
     $("clock").value=format(playhead)+" / "+format(total);
     const score=projectScore();
+    if (project?.pdfPages && video?.player && $("pdf-follow").checked && (moving||jump)) {
+        let page=1;
+        for (const point of video.anchors) {
+            if (point.video>video.player.getCurrentTime()) break;
+            page=Math.floor(point.score)+1;
+        }
+        if (video.anchors.length) setPDFPage(page);
+    }
     if(!score)return;
     const ticks=score.beatsPerBar*4, measured=tick(), bar=Math.floor(measured/ticks);
     const old=$("sheet").querySelector('.cursor[visibility="visible"]');
@@ -579,15 +718,44 @@ function updateEditor(){
     $("string").value=String(selectedString);
     $("length").replaceChildren(...lengths.map((n,i)=>new Option(rhythms[i],n)));
     $("length").value=String(note.length);
-    $("fret").value=note.frets[selectedString]??0;
+    $("fret").value=note.frets[selectedString]??"";
+    $("clear-string").disabled=note.frets[selectedString]===null||note.frets.filter(fret=>fret!==null).length<=1;
     $("slide").checked=Boolean(note.slide);
+    $("palm-mute").checked=Boolean(note.palmMute);
+}
+function updateUndo() {
+    const history=undoHistory.get(projectScore());
+    $("undo").disabled=!history?.past.length;
+    $("redo").disabled=!history?.future.length;
+}
+function recordEdit(score) {
+    if (!undoHistory.has(score)) undoHistory.set(score,{past:[],future:[]});
+    const record=undoHistory.get(score);
+    record.past.push(structuredClone(score));
+    if (record.past.length>30) record.past.shift();
+    record.future.length=0;
+}
+function restoreEdit(undo) {
+    const score=projectScore(), record=undoHistory.get(score);
+    if (!record) return;
+    const take=undo?record.past:record.future, give=undo?record.future:record.past;
+    if (!take.length) return;
+    give.push(structuredClone(score));
+    Object.assign(score,take.pop());
+    renderScore();
 }
 function edit(action) {
     const score=projectScore(), note=score?.notes.find(n=>n.id===selected);
-    if(note){action(note,score);renderScore();}
+    if (note) {
+        recordEdit(score);
+        action(note,score);
+        renderScore();
+    }
 }
 $("open-audio").onclick=()=>$("audio-file").click();
 $("open-project").onclick=()=>$("project-file").click();
+$("open-score").onclick=()=>$("score-file").click();
+$("score-file").onchange=e=>{const f=e.target.files[0];if(f)request("score",f);e.target.value="";};
 $("audio-file").onchange=e=>{const f=e.target.files[0];if(f)request("audio",f);e.target.value="";};
 $("project-file").onchange=e=>{const f=e.target.files[0];if(f)request("project",f);e.target.value="";};
 $("separate").onclick=()=>request("separate");
@@ -641,32 +809,64 @@ $("video-offset").onchange = event => {
     event.target.value = video.offset;
     if (sourceKind() === "youtube") seek(playhead);
 };
+$("set-anchor").onclick=()=>{
+    if (!video?.player||!project) return;
+    const position=Number($("sync-position").value)-1;
+    const score=projectScore();
+    if (!Number.isInteger(position)||position<0||position>=Number($("sync-position").max)) return;
+    const time=project.pdfPages?position:scoreSeconds(score,position*score.beatsPerBar*4);
+    const anchors=addAnchor(video.anchors,{score:Math.max(0,time),video:video.player.getCurrentTime()});
+    if (!anchors) return videoStatus("마디나 페이지가 뒤로 갈수록 영상 시각도 뒤여야 해요.");
+    video.anchors=anchors;
+    videoStatus("");
+    updateAnchorControls();
+};
+$("clear-anchors").onclick=()=>{ if(video){video.anchors=[];updateAnchorControls();} };
+$("pdf-previous").onclick=()=>setPDFPage(project.pdfPage-1);
+$("pdf-next").onclick=()=>setPDFPage(project.pdfPage+1);
 $("print").onclick=()=>window.print();
+$("undo").onclick=()=>restoreEdit(true);
+$("redo").onclick=()=>restoreEdit(false);
 $("regenerate").onclick=()=>{
     const score=projectScore();
     if (!score || !window.confirm("선택한 트랙의 타브를 다시 만들까요? 현재 편집한 음표는 새 결과로 바뀝니다.")) return;
     const settings = score.tempoDetected ? undefined : {bpm:score.bpm, offset:score.offset, tempoDetected:false};
-    request("transcribe",{id:project.activeTab,settings,channel:$("guitar-channel").value});
+    request("transcribe",{id:project.activeTab,settings});
 };
 $("add").onclick=()=>{
     const score=projectScore(), frets=Array(names[score.instrument].length).fill(null);
     frets[0]=0;selected=crypto.randomUUID();selectedString=0;
+    recordEdit(score);
     score.notes.push({id:selected,tick:tick(),length:4,frets,slide:false});renderScore();
 };
-$("delete").onclick=()=>{const score=projectScore();score.notes=score.notes.filter(n=>n.id!==selected);selected=null;renderScore();};
+$("delete").onclick=()=>{const score=projectScore();recordEdit(score);score.notes=score.notes.filter(n=>n.id!==selected);selected=null;renderScore();};
 $("prev").onclick=()=>edit(n=>n.tick=Math.max(0,n.tick-1));
 $("next").onclick=()=>edit(n=>n.tick=Math.min(16000,n.tick+1));
 $("slide").onchange=e=>edit(n=>n.slide=e.target.checked);
+$("palm-mute").onchange=e=>edit(n=>n.palmMute=e.target.checked);
+$("clear-string").onclick=()=>edit(n=>{
+    n.frets[selectedString]=null;
+    n.deadStrings=n.deadStrings?.filter(string=>string!==selectedString);
+    n.chord=null;
+});
 $("length").onchange=e=>edit(n=>n.length=Number(e.target.value));
 $("string").onchange=e=>{ selectedString=Number(e.target.value);updateEditor(); };
-$("fret").onchange=e=>edit(n=>{n.chord=null;n.frets[selectedString]=Math.max(0,Math.min(24,Math.trunc(Number(e.target.value))));});
+$("fret").onchange=e=>edit(n=>{n.chord=null;n.deadStrings=n.deadStrings?.filter(string=>string!==selectedString);n.frets[selectedString]=Math.max(0,Math.min(24,Math.trunc(Number(e.target.value))));});
 $("offset").onchange=e=>{
     const score=projectScore();
+    recordEdit(score);
     score.offset=Math.max(-3,Math.min(3,Number(e.target.value)));
     renderScore();
 };
 $("tempo").onchange=e=>{
     const score=projectScore(), bpm=Math.max(35,Math.min(300,Number(e.target.value))), ratio=bpm/score.bpm;
+    recordEdit(score);
+    if (score.tempoMap) {
+        score.tempoMap=score.tempoMap.map(point=>({...point,bpm:Math.max(35,Math.min(300,point.bpm*ratio))}));
+        score.bpm=bpm;
+        renderScore();
+        return;
+    }
     for(const note of score.notes){
         note.tick=Math.round(note.tick*ratio);
         note.length=lengths.reduce((a,b)=>Math.abs(a-note.length*ratio)<Math.abs(b-note.length*ratio)?a:b);
@@ -679,7 +879,7 @@ dropZone.addEventListener("dragover",event=>event.preventDefault());
 dropZone.addEventListener("drop",event=>{
     event.preventDefault();
     const file=event.dataTransfer.files[0];
-    if(file)request(file.name.toLowerCase().endsWith(".fretflow")?"project":"audio",file);
+    if(file)request(file.name.toLowerCase().endsWith(".fretflow")?"project":scoreFile.test(file.name)?"score":"audio",file);
 });
 new ResizeObserver(([{contentRect}]) => {
     const perRow = Math.max(1, Math.min(4, Math.floor(contentRect.width / 155)));
@@ -688,6 +888,14 @@ new ResizeObserver(([{contentRect}]) => {
         if (projectScore()) renderScore();
     }
 }).observe($("sheet"));
+document.addEventListener("keydown",event=>{
+    if (!projectScore()||event.target.closest("input,select,textarea,button,summary")) return;
+    if ((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==="z") {
+        event.preventDefault(); restoreEdit(!event.shiftKey);
+    } else if (selected&&event.key==="Delete") {
+        event.preventDefault(); $("delete").click();
+    }
+});
 addEventListener("beforeprint", () => {
     printing = true;
     if (projectScore()) renderScore();

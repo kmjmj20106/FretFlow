@@ -69,20 +69,34 @@ export function beatGrid(signal, guitarGrid = false) {
     const weight = flux.reduce((sum,value) => sum+value,0);
     const center = 60/period;
     const resolution = Math.max(.01, 60/(frames*step*20));
-    const radius = Math.max(1, center*.015);
-    let strongest = .19*weight;
     const pulses = [];
     for (let i=0; i<flux.length; i++) if (flux[i]>0) pulses.push(i);
-    for (let bpm=center-radius; bpm<=center+radius; bpm+=resolution) {
-      const angle = 8*Math.PI*bpm*step/60;
+    const coherence=(bpm,harmonic)=>{
+      const angle=2*Math.PI*harmonic*bpm*step/60;
       let real=0, imaginary=0;
       for (const i of pulses) {
-        real += flux[i]*Math.cos(angle*i);
-        imaginary += flux[i]*Math.sin(angle*i);
+        real+=flux[i]*Math.cos(angle*i);
+        imaginary+=flux[i]*Math.sin(angle*i);
       }
-      const strength = Math.hypot(real,imaginary);
-      if (strength > strongest) { strongest=strength; period=60/bpm; }
+      return Math.hypot(real,imaginary)/weight;
+    };
+    const refineBand=target=>{
+      const radius=Math.max(1,target*.015);
+      let bestBPM=target,strength=0;
+      for(let bpm=target-radius;bpm<=target+radius;bpm+=resolution) {
+        const value=coherence(bpm,4);
+        if(value>strength) { strength=value; bestBPM=bpm; }
+      }
+      return {bpm:bestBPM,strength};
+    };
+    let candidate=refineBand(center);
+    if(center>=94 && candidate.strength<.35) {
+      // 4분할을 3분할로 잘못 센 경우에만 3:4 후보를 비교한다.
+      const alternative=refineBand(center*.75);
+      if (alternative.strength>=candidate.strength+.23 && coherence(alternative.bpm,1)>=.105
+          && coherence(alternative.bpm,2)>=.12) candidate=alternative;
     }
+    if(candidate.strength>=.19) period=60/candidate.bpm;
   }
   const phases = new Float64Array(24);
   for (let i=0;i<flux.length;i++) phases[Math.round((i*step/period%1)*24)%24] += flux[i];

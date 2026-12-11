@@ -91,3 +91,11 @@ export async function saveProject(project, files, report = () => {}) {
   }
   return writer.close();
 }
+
+export async function saveTracks(tracks) {
+  const writer = new ZipWriter(new BlobWriter("application/zip"), {level:0, useWebWorkers:false});
+  for (const [id, audio] of tracks) {
+    await writer.add(id + ".wav", new BlobReader(audio));
+  }
+  return writer.close();
+}

@@ -11,7 +11,7 @@ Use the practice studio to identify chords, find playable fingerings, and try th
 ## Using the web app
 
 1. [Open FretFlow](https://fretflow-web.vercel.app) and select an audio file up to eight minutes long. Support for WAV, MP3, M4A and FLAC depends on the browser.
-2. Click **분리 시작 (Separate)**. The web model estimates guitar, bass, vocals, drums and piano. Acoustic and electric guitars share one stem. The first run downloads a 136 MB model.
+2. Click **분리 시작 (Separate)**. The web model estimates guitar, bass, vocals, drums and piano. **선택 WAV 저장 (Save Selected WAV)** downloads the checked tracks. Acoustic and electric guitars share one stem. The first run downloads a 136 MB model.
 3. Click **타브 만들기 (Create Tab)** on a guitar or bass track. Edit notes, frets and tempo, and follow the score as the source or selected tracks play.
 4. Click **PDF 저장 (Save PDF)** and select **Save as PDF** in the print dialog. **프로젝트 저장 (Save Project)** downloads a `.fretflow` file with the source audio, stems, edits and playback position. Reopen it with **프로젝트 열기 (Open Project)**.
 

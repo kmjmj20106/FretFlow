@@ -40,6 +40,7 @@ h2{font-size:15px;margin:0 0 12px}
 .file-button:has(input:disabled){opacity:.48;cursor:default}
 .file-button:focus-within{outline:2px solid var(--accent);outline-offset:2px}
 aside{display:flex;flex-direction:column}
+#export-tracks{margin-top:12px;align-self:flex-start}
 aside footer{margin-top:auto;padding-top:12px;color:var(--muted);font:11px ui-monospace,monospace}
 .sheet:not(:has(h1)){display:grid;place-items:center;background:#161e18;color:var(--muted);border:1px dashed #4b594c}
 @media (max-width:640px){.app-header{padding:14px 12px;display:block}.desktop-link{display:inline-block;margin-top:5px}.toolbar small{flex-basis:100%;margin-left:0}.sheet{min-height:360px}}

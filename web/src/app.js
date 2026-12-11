@@ -1,4 +1,4 @@
-import { newProject, openProject, saveProject } from "./project.js";
+import { newProject, openProject, saveProject, saveTracks } from "./project.js";
 import { MAX_SECONDS, RATE } from "./wave.js";
 const $ = id => document.getElementById(id);
 const labels = {bass:"베이스",guitar:"기타", "electric-guitar":"일렉기타", "acoustic-guitar":"통기타", keys:"피아노", vocals:"보컬", drums:"드럼"};
@@ -20,6 +20,12 @@ function fileName(title, suffix) { return title.replace(/[\\/:*?"<>|]/g, "_").sl
 function download(url, filename) {
     const anchor = document.createElement("a");
     anchor.href = url; anchor.download = filename; anchor.click();
+}
+
+function downloadBlob(blob, filename) {
+    const url=URL.createObjectURL(blob);
+    download(url,filename);
+    setTimeout(()=>URL.revokeObjectURL(url),30000);
 }
 
 function progress(message, fraction) {
@@ -82,7 +88,7 @@ function swapProject(manifest, audioFiles) {
 
 async function request(op, data) {
     if(busy)return;
-    if(op!=="save")pause();
+    if(op!=="save"&&op!=="export")pause();
     busy=true;
     operation=op;
     buttons();
@@ -113,9 +119,14 @@ async function request(op, data) {
             render();
         } else if(op==="save") {
             const blob=await saveProject({...project,playhead},files,n=>progress("프로젝트 저장 중",n));
-            const url=URL.createObjectURL(blob);
-            download(url,fileName(project.title,".fretflow"));
-            setTimeout(()=>URL.revokeObjectURL(url),30000);
+            downloadBlob(blob,fileName(project.title,".fretflow"));
+        } else if(op==="export") {
+            const ids=project.selectedTracks;
+            if(ids.length===1) download(link(ids[0]),fileName(project.title,"-"+ids[0]+".wav"));
+            else if(ids.length>1) {
+                const blob=await saveTracks(ids.map(id=>[id,files.get(id)]));
+                downloadBlob(blob,fileName(project.title,"-tracks.zip"));
+            }
         }
         status(project?.title??"");
     } catch(error) {
@@ -130,6 +141,8 @@ async function request(op, data) {
 function buttons() {
     document.querySelectorAll(".toolbar button,.toolbar input,.toolbar select").forEach(control => control.disabled = busy);
     $("save").disabled = busy || !project;
+    $("export-tracks").disabled = busy || !project?.selectedTracks.length;
+    $("export-tracks").hidden = !project?.tracks.length;
     $("cancel").hidden = !(job && (operation==="separate" || operation==="transcribe"));
     $("tracks").querySelectorAll("button").forEach(button=>button.disabled=busy);
     $("separate").disabled = busy || !project;
@@ -390,7 +403,8 @@ $("cancel").onclick=()=>{
     worker=null;job=null;
     current?.reject(new Error("작업을 취소했어요."));
 };
-$("save").onclick=()=>request("save",{...project,playhead});
+$("save").onclick=()=>request("save");
+$("export-tracks").onclick=()=>request("export");
 $("play").onclick=()=>moving?pause():play();
 $("seek").oninput=e=>{if(project)seek(Number(e.target.value));};
 $("speed").onchange=e=>{if(!project)return;project.speed=Number(e.target.value);players.forEach(a=>a.playbackRate=project.speed);};

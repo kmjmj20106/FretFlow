@@ -1,7 +1,8 @@
+import { bindPlaybackKeys } from "./playback-keys.js";
 import { groupMeasures, lengths, rescaleNotes } from "./notation.js";
 import { createDemo } from "./demo.js";
 import { showWave } from "./waveform.js";
-import { setupIcons, playIcon, trackIcon, downloadIcon, soloIcon, checkIcon, scoreIcon, musicIcon } from "./controls.js";
+import { setupIcons, playIcon, practiceIcon, trackIcon, downloadIcon, soloIcon, checkIcon, scoreIcon, musicIcon } from "./controls.js";
 import { newProject, openProject, saveProject, saveTracks } from "./project.js";
 import { MAX_SECONDS, RATE } from "./wave.js";
 import { openPDF, paintPDF } from "./pdf-score.js";
@@ -26,6 +27,7 @@ let timelineDuration = -1;
 let files = new Map(), urls = new Map(), worker, job, nextJob = 0, operation;
 let players = [], playhead = 0, moving = false, clockFrame = 0, lastSystem = -1;
 let selectedString = 0;
+let practicing = false, totalBars = 0;
 let video = null, screenMeasures = 4, printing = false;
 let pdfDocument = null, pdfRender = 0;
 const undoHistory = new WeakMap();
@@ -104,7 +106,10 @@ function swapProject(manifest, audioFiles, document = null) {
     files=audioFiles;
     urls=new Map([...files].map(([id,file])=>[id,URL.createObjectURL(file)]));
     if(manifest!==demoProject) demoProject=null;
+    if (practicing) practiceMode(false);
     project=manifest;
+    $("tools-toggle").setAttribute("aria-expanded","false");
+    expandTracks(Boolean(manifest.tracks.length && !manifest.activeTab));
     solo=null;
     $("sheet").scrollTop=0;
     playhead=project.playhead;
@@ -181,6 +186,7 @@ async function request(op, data) {
             }
             project.scores[id]=score;
             project.activeTab=id;
+            expandTracks(false);
             selected=null;
             render();
             sync(true);
@@ -231,11 +237,18 @@ function buttons() {
         : !files.has("source") || (kind === "tracks" && !project.selectedTracks.length));
     $("seek").disabled = busy || !duration();
     $("speed").disabled = busy || !duration();
-    $("rewind").disabled = busy || !duration();
+    for (const id of ["rewind","back-five","forward-five"]) $(id).disabled=busy || !duration();
+    $("tools-toggle").disabled=busy;
+    $("part-controls").inert=busy;
+    $("bar-nav").inert=busy;
+    $("practice").disabled=busy;
     $("source").disabled = busy || !files.has("source") || (!project.tracks.length && !video);
     $("set-anchor").disabled = busy || !video?.player;
 }
 function render() {
+    const parts=project?.tracks.filter(id=>project.scores[id]) ?? [];
+    $("part-select").replaceChildren(...parts.map(id=>new Option(trackName(id),id)));
+    $("part-select").disabled=parts.length<2;
     updateTransport();
     const demo=Boolean(project && project===demoProject);
     $("demo-tag").hidden=!demo;
@@ -278,27 +291,61 @@ function refreshTracks(resume) {
     for(const input of $("tracks").querySelectorAll("[data-track-checkbox]")) {
         input.checked=project.selectedTracks.includes(input.dataset.trackCheckbox);
     }
-    for(const button of $("tracks").querySelectorAll("[data-solo]")) {
-        button.setAttribute("aria-pressed",String(solo?.id===button.dataset.solo));
-    }
+
     updateTransport();
     buttons();
-    if(resume && project.selectedTracks.length) play();
+    if(resume && !$("play").disabled) play();
 }
 
 function soloTrack(id) {
     const resume=moving;
     pause();
-    if(video) video.selected=false;
-    project.playOriginal=false;
-    if (solo?.id===id) {
+    if (solo?.id===id && sourceKind()==="tracks") {
         project.selectedTracks=solo.previous;
+        project.playOriginal=solo.original;
+        if(video) video.selected=solo.youtube;
         solo=null;
+        if(sourceKind()==="youtube") seek(playhead);
     } else {
-        solo={id,previous:solo?.previous??project.selectedTracks};
+        solo={id,previous:solo?.previous??project.selectedTracks,
+            original:solo?.original??project.playOriginal,youtube:solo?.youtube??Boolean(video?.selected)};
+        if(video) video.selected=false;
+        project.playOriginal=false;
         project.selectedTracks=[id];
     }
     refreshTracks(resume);
+}
+
+function trackName(id) {
+    return project.scores[id]?.trackName ||
+        (project.tracks.includes(id+"-1") ? name(id)+" 전체" : name(id));
+}
+
+function expandTracks(open) {
+    $("track-toggle").setAttribute("aria-expanded",String(open));
+}
+
+function showPart(id) {
+    if (!project?.scores[id]) return;
+    const followSolo=solo?.id===project.activeTab && sourceKind()==="tracks" && id!==project.activeTab;
+    project.activeTab=id;
+    selected=null;
+    expandTracks(false);
+    if (followSolo) soloTrack(id);
+    renderScore();
+    sync(true);
+}
+
+function refreshSolo() {
+    const active=sourceKind()==="tracks"?solo?.id:null;
+    for (const button of $("tracks").querySelectorAll("[data-solo]")) {
+        const pressed=active===button.dataset.solo;
+        button.setAttribute("aria-pressed",String(pressed));
+        button.title=pressed?"이전 재생 선택으로 복귀":button.getAttribute("aria-label");
+    }
+    const pressed=Boolean(active && project?.activeTab===active);
+    $("part-solo").setAttribute("aria-pressed",String(pressed));
+    $("part-solo").title=pressed?"이전 재생 선택으로 복귀":"현재 악보 트랙만 듣기";
 }
 
 function trackRow(id) {
@@ -307,8 +354,7 @@ function trackRow(id) {
     const colors={bass:"#41ceba",drums:"#f6c05d",keys:"#90df82",vocals:"#fa809a"};
     const color=colors[id]??(id.endsWith("-2")||id==="acoustic-guitar"?"#6eb4ff":"#ff8050");
     row.style.setProperty("--track",color);
-    const labelName=project.scores[id]?.trackName ||
-        (project.tracks.includes(id+"-1") ? name(id)+" 전체" : name(id));
+    const labelName=trackName(id);
     const glyph=document.createElement("span");
     glyph.className="instrument";
     glyph.append(trackIcon(id));
@@ -352,12 +398,7 @@ function trackRow(id) {
         tab.dataset.track=id;
         tab.onclick=()=>{
             if (!project.scores[id]) request("transcribe",{id});
-            else {
-                project.activeTab=id;
-                selected=null;
-                renderScore();
-                sync(true);
-            }
+            else showPart(id);
         };
         row.append(tab);
     }
@@ -378,11 +419,13 @@ function videoTime(time,inverse=false) {
 }
 
 function updateTransport() {
+    refreshSolo();
     const source = $("source");
     source.options[0].disabled = !files.has("source");
     source.options[1].disabled = !files.has("source") || !project?.tracks.length;
     source.options[2].hidden = !video;
     source.options[2].disabled = !video;
+    source.options[1].textContent=solo && sourceKind()==="tracks" ? trackName(solo.id)+"만" : "선택 트랙";
     source.value = sourceKind();
     $("video-sync").hidden = !project || !video || Boolean(project.pdfPages);
     updateAnchorControls();
@@ -416,7 +459,7 @@ function pause(stopVideo = true) {
     cancelAnimationFrame(clockFrame);
     players.forEach(audio => { audio.pause(); audio.removeAttribute("src"); audio.load(); });
     players = [];
-    if (stopVideo && video?.player?.getPlayerState() === 1) video.player.pauseVideo();
+    if (stopVideo && [1,3].includes(video?.player?.getPlayerState())) video.player.pauseVideo();
 }
 async function play() {
     if (moving) return;
@@ -653,6 +696,10 @@ function measure(score, bar, notes, first, top) {
                                 class:note.id===selected?"selected":""});
         target.append(svg("rect",{class:"hit",x:x-step*.45,y:top,width:step*.9,height:bottom-top+10,fill:"transparent"}));
         const pick = (event) => {
+            if (practicing) {
+                seek(scoreSeconds(score,note.tick));
+                return;
+            }
             selected = note.id;
             selectedString = Math.max(0,note.frets.findIndex(f=>f!==null));
             if (event.type==="click") {
@@ -663,9 +710,19 @@ function measure(score, bar, notes, first, top) {
             target.classList.add("selected");
             updateEditor();
             seek(scoreSeconds(score,note.tick));
+            // 좁은 화면에서 도구가 펼쳐져도 선택한 프렛을 화면 안에 둔다.
+            const editorTop=$("note-controls").getBoundingClientRect().top;
+            const toolbar=document.querySelector(".transport").offsetHeight;
+            const noteBottom=target.getBoundingClientRect().bottom;
+            if (noteBottom>innerHeight || editorTop<toolbar) {
+                window.scrollBy(0, Math.min(editorTop-toolbar-10,Math.max(0,noteBottom-innerHeight+14)));
+                const row=target.getBoundingClientRect();
+                const margin=row.top-$("sheet").getBoundingClientRect().top;
+                if (row.bottom>innerHeight && margin>0) $("sheet").scrollTop+=Math.min(margin,row.bottom-innerHeight+14);
+            }
         };
         target.addEventListener("click",pick);
-        target.addEventListener("keydown",ev=>{if(ev.key==="Enter"||ev.key===" "){ev.preventDefault();pick(ev);}});
+        target.addEventListener("keydown",ev=>{if(!ev.defaultPrevented && (ev.key==="Enter"||ev.key===" ")){ev.preventDefault();if(!ev.repeat)pick(ev);}});
         if (note.chord && note.chord!==previousChord) text(x,top+13,note.chord,9);
         previousChord=note.chord;
         if(note.palmMute&&!previousMuted) text(x,86,"P.M.",7);
@@ -759,9 +816,17 @@ function renderScore() {
     const sheet=$("sheet"), score=projectScore();
     const previousScroll=sheet.scrollTop;
     $("score-controls").hidden=!score;
+    if (!score) totalBars=0;
     $("bar-fit").hidden=!score;
+    $("part-controls").hidden=!score;
+    $("bar-nav").hidden=!score;
+    $("tools-toggle").hidden=!score;
+    $("practice").hidden=!score && !project?.pdfPages;
+    $("part-select").value=project?.activeTab??"";
+    $("part-solo").hidden=!score || !files.has(project.activeTab);
+    refreshSolo();
     $("regenerate").hidden = !score || Boolean(project?.scoreOnly);
-    $("score-part").textContent=score?(score.trackName||name(project.activeTab))+"  ·  "+(score.meter?score.meter.beats+"/"+score.meter.unit:score.beatsPerBar+"/4"):"";
+    $("score-part").textContent=score?(score.meter?score.meter.beats+"/"+score.meter.unit:score.beatsPerBar+"/4"):"";
     $("sheet").hidden=files.has("source") && !project.tracks.length;
     visibleCursor=null;
     $("pdf-controls").hidden=!project?.pdfPages;
@@ -794,6 +859,9 @@ function renderScore() {
     score.notes.sort((a,b)=>a.tick-b.tick);
     const groups=groupMeasures(score.notes,ticks);
     const bars=scoreMeasures(score);
+    totalBars=bars;
+    $("bar-number").max=String(bars);
+    $("bar-total").textContent="/ "+bars+" 마디";
     for(let bar=0;bar<bars;bar+=perSystem) {
         const system=document.createElement("div"); system.className="system";
         let top = 0;
@@ -819,7 +887,9 @@ function renderScore() {
 function sync(jump=false) {
     const total = duration();
     $("seek").value=Math.min(total, playhead);
-    $("clock").value=format(playhead)+" / "+format(total);
+    const elapsed=format(playhead), length=format(total);
+    if ($("elapsed").textContent!==elapsed) $("elapsed").textContent=elapsed;
+    if ($("duration").textContent!==length) $("duration").textContent=length;
     $("play-marker").style.left=(total?100*Math.min(1,playhead/total):0)+"%";
     const score=projectScore();
     if (project?.pdfPages && video?.player && $("pdf-follow").checked && (moving||jump)) {
@@ -830,9 +900,12 @@ function sync(jump=false) {
         }
         if (video.anchors.length) setPDFPage(page);
     }
-    if(!score)return;
-    const ticks=score.beatsPerBar*4, measured=tick(), bar=Math.floor(measured/ticks);
+    if(!score || !totalBars)return;
+    const ticks=score.beatsPerBar*4, measured=Math.min(tick(),totalBars*ticks-1), bar=Math.floor(measured/ticks);
     if (visibleCursor?.bar!==bar) {
+        if (document.activeElement!==$("bar-number")) $("bar-number").value=bar+1;
+        $("bar-prev").disabled=bar<=0;
+        $("bar-next").disabled=bar>=totalBars-1;
         visibleCursor?.element.setAttribute("visibility","hidden");
         visibleCursor?.element.parentNode.classList.remove("active-bar");
         const view=$("sheet").querySelector('[data-bar="'+bar+'"]');
@@ -847,7 +920,7 @@ function sync(jump=false) {
     cursor.setAttribute("x",start+(measured%ticks)*(measureEnd-start)/ticks);
     cursor.setAttribute("visibility","visible");
     const system=Math.floor(bar/perSystem);
-    if(jump || (system!==lastSystem && moving && $("follow").checked)){
+    if(jump || (system!==lastSystem && moving && (practicing || $("follow").checked))){
         const owner=$("sheet"), row=current.parentElement;
         const bounds=owner.getBoundingClientRect(), target=row.getBoundingClientRect();
         if (!jump || target.top<bounds.top || target.bottom>bounds.bottom) {
@@ -860,6 +933,7 @@ function updateEditor(){
     const score=projectScore(), note=score?.notes.find(n=>n.id===selected);
     $("note-controls").hidden=!note;
     if(!note)return;
+    $("tools-toggle").setAttribute("aria-expanded","true");
     const opens=score.tuning??tuning[score.instrument];
     const pitchNames=["C","C♯","D","E♭","E","F","F♯","G","A♭","A","B♭","B"];
     const options=opens.map((midi,i)=>new Option((opens.length-i)+"번 "+pitchNames[midi%12],i)).reverse();
@@ -913,7 +987,54 @@ $("separate").onclick=()=>{
 };
 $("direct-guitar").onclick=()=>request("transcribe",{id:"guitar",direct:true});
 $("direct-bass").onclick=()=>request("transcribe",{id:"bass",direct:true});
+function practiceMode(active) {
+    practicing=active;
+    if (selected) deselect();
+    document.body.classList.toggle("practicing",active);
+    practiceIcon(active);
+    requestAnimationFrame(()=>{
+        if (active) window.scrollTo(0,0);
+        sync(true);
+    });
+}
+
+function goToBar(bar) {
+    const score=projectScore();
+    if (!score || !totalBars) return;
+    const destination=Math.max(1,Math.min(totalBars,Math.round(bar)));
+    seek(scoreSeconds(score,(destination-1)*score.beatsPerBar*4));
+}
+const currentBar=()=>Math.min(totalBars,Math.floor(tick()/(projectScore().beatsPerBar*4))+1);
+
+$("bar-prev").onclick=()=>goToBar(currentBar()-1);
+$("bar-next").onclick=()=>goToBar(currentBar()+1);
+$("bar-number").onfocus=event=>event.target.select();
+$("bar-number").onchange=event=>{
+    const value=event.target.valueAsNumber;
+    if (Number.isFinite(value)) goToBar(value);
+};
+$("bar-number").onblur=event=>{ if(projectScore()) event.target.value=currentBar(); };
+$("bar-number").onkeydown=event=>{
+    if (event.key==="Escape") event.target.value=currentBar();
+    if (event.key==="Enter" || event.key==="Escape") {
+        event.preventDefault();
+        event.target.blur();
+    }
+};
+$("practice").onclick=()=>practiceMode(!practicing);
+$("part-select").onchange=event=>showPart(event.target.value);
+$("part-solo").onclick=()=>soloTrack(project.activeTab);
+$("tools-toggle").onclick=()=>{
+    const open=$("tools-toggle").getAttribute("aria-expanded")==="true";
+    if (open && selected) deselect();
+    $("tools-toggle").setAttribute("aria-expanded",String(!open));
+};
+$("track-toggle").onclick=()=>expandTracks($("track-toggle").getAttribute("aria-expanded")!=="true");
+$("shortcuts").onclick=()=>$("key-guide").showModal();
 $("rewind").onclick=()=>seek(0);
+$("back-five").onclick=()=>seek(playhead-5);
+$("forward-five").onclick=()=>seek(playhead+5);
+$("follow").onchange=event=>{ if (event.target.checked) sync(true); };
 $("cancel").onclick=()=>{
     const current=job;
     worker?.terminate();
@@ -940,6 +1061,13 @@ $("speed").onchange=e=>{
 $("source").onchange=e=>{
     const was=moving;
     pause();
+    if (solo && e.target.value!=="tracks") {
+        project.selectedTracks=solo.previous;
+        solo=null;
+        for(const input of $("tracks").querySelectorAll("[data-track-checkbox]")) {
+            input.checked=project.selectedTracks.includes(input.dataset.trackCheckbox);
+        }
+    }
     if (video) video.selected=e.target.value==="youtube";
     if (project && e.target.value!=="youtube") project.playOriginal=e.target.value==="original";
     if (sourceKind() === "youtube") seek(playhead);
@@ -957,6 +1085,7 @@ $("youtube-form").onsubmit = event => {
         for(const url of urls.values()) URL.revokeObjectURL(url);
         files.clear();
         urls.clear();
+        solo=null;
         project=null;
         selected=null;
         playhead=0;
@@ -1116,13 +1245,18 @@ new ResizeObserver(([{contentRect}]) => {
     }
 }).observe($("sheet"));
 document.addEventListener("keydown",event=>{
-    if (busy || event.target.closest("input,select,textarea,summary")) return;
-    if (event.code==="Space" && !event.target.closest("button,[role=button]")) {
+    if (busy || event.defaultPrevented || event.isComposing || event.target.closest("dialog,textarea,[contenteditable]")) return;
+    if (event.target.matches('input[type="number"]') && event.key==="Enter") {
         event.preventDefault();
-        if (!event.repeat) $("play").click();
+        event.target.blur();
         return;
     }
-    if (!projectScore()) return;
+    if (event.key==="Escape" && practicing) return practiceMode(false);
+    if (event.key==="Escape" && selected && event.target.closest("#note-controls,#sheet")) {
+        event.target.blur();
+        return deselect();
+    }
+    if (event.target.closest("input,select,summary") || !projectScore() || practicing) return;
     if (event.key==="Escape" && selected) return deselect();
     if ((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==="z") {
         event.preventDefault(); restoreEdit(!event.shiftKey);
@@ -1139,7 +1273,9 @@ addEventListener("afterprint", () => {
     if (projectScore()) renderScore();
 });
 setupIcons();
+practiceIcon(false);
 playIcon(false);
+bindPlaybackKeys({toggle:$("play"),back:$("back-five"),forward:$("forward-five")});
 {
     const demo=createDemo();
     demoProject=demo.project;

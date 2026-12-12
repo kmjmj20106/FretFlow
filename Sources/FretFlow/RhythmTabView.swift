@@ -4,6 +4,7 @@ import SwiftUI
 struct RhythmTabView<Transport: View>: View {
     let title: String
     let score: TabScore
+    @Binding var practicing: Bool
     let playhead: Double
     let playing: Bool
     let seek: (Double) -> Void
@@ -18,6 +19,7 @@ struct RhythmTabView<Transport: View>: View {
     @State private var following = true
     @State private var selected: UUID?
     @State private var tempoEntry = ""
+    @FocusState private var tempoFocused: Bool
     @State private var editing = false
     @State private var confirmingRebuild = false
     @State private var crowdedTempo = false
@@ -32,57 +34,10 @@ struct RhythmTabView<Transport: View>: View {
     var body: some View {
         Panel {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 9) {
-                    Button(action: close) { Label("트랙 목록", systemImage: "chevron.left") }
-                    Text("\(title) 타브").font(.system(size: 23, weight: .semibold))
-                    Spacer()
-                    Toggle("재생 따라가기", isOn: $following).toggleStyle(.switch).controlSize(.small)
-                    Button(editing ? "편집 닫기" : "편집") { editing.toggle() }
-                    Menu("편집본") {
-                        Button("불러오기") {
-                            load()
-                            undoStack.removeAll()
-                            redoStack.removeAll()
-                        }
-                        Button("편집본 저장", action: save)
-                        Button("타브 다시 만들기") { confirmingRebuild = true }
-                    }.fixedSize()
-                    Button("프로젝트 저장", action: saveProject)
-                    Button("PDF 저장", action: savePDF).buttonStyle(AppButton(primary: true))
-                }
-                .buttonStyle(AppButton())
+                scoreHeader
                 transport
-                HStack(spacing: 8) {
-                    TextField("BPM", text: $tempoEntry)
-                        .textFieldStyle(.roundedBorder).frame(width: 62).onSubmit(applyTempo)
-                    Button("BPM 적용", action: applyTempo).buttonStyle(AppButton())
-                    Text(score.tempoDetected ? "자동 추정" : "BPM 확인")
-                        .font(.system(size: 11)).foregroundStyle(Palette.muted)
-                    Picker("박자표", selection: Binding(get: { score.beatsPerBar }, set: { value in
-                        var copy = score
-                        copy.beatsPerBar = value
-                        commit(copy)
-                    })) {
-                        ForEach(2...7, id: \.self) { Text("\($0)/4").tag($0) }
-                    }.labelsHidden().frame(width: 66)
-                    Spacer()
-                    Button {
-                        guard let previous = undoStack.popLast() else { return }
-                        redoStack.append(score)
-                        update(previous)
-                    } label: { Image(systemName: "arrow.uturn.backward") }
-                    .disabled(undoStack.isEmpty)
-                    .help("실행 취소").accessibilityLabel("실행 취소")
-                    Button {
-                        guard let next = redoStack.popLast() else { return }
-                        undoStack.append(score)
-                        update(next)
-                    } label: { Image(systemName: "arrow.uturn.forward") }
-                    .disabled(redoStack.isEmpty)
-                    .help("다시 실행").accessibilityLabel("다시 실행")
-                    Button("재생 위치로") { jumpRequest += 1 }.buttonStyle(AppButton())
-                }
-                if editing { editor }
+                if !practicing { scoreOptions }
+                if editing && !practicing { editor }
                 if score.notes.isEmpty {
                     Text("확인된 음표가 없어요. 편집에서 음표를 추가할 수 있어요.")
                         .font(.system(size: 12)).foregroundStyle(Palette.muted)
@@ -103,7 +58,7 @@ struct RhythmTabView<Transport: View>: View {
                     .frame(maxHeight: .infinity)
                     .background(.white, in: RoundedRectangle(cornerRadius: 9))
                     .onChange(of: currentSystem) { _, value in
-                        if following || !playing { proxy.scrollTo(value, anchor: .top) }
+                        if following || practicing || !playing { proxy.scrollTo(value, anchor: .top) }
                     }
                     .onAppear { proxy.scrollTo(currentSystem, anchor: .top) }
                     .onChange(of: jumpRequest) { _, _ in proxy.scrollTo(currentSystem, anchor: .top) }
@@ -120,8 +75,89 @@ struct RhythmTabView<Transport: View>: View {
         } message: {
             Text("기존 악보를 유지했습니다. 더 높은 BPM을 입력하거나 음표 간격을 조정해 주세요.")
         }
+        .onExitCommand {
+            if practicing { practicing = false }
+            else { selected = nil; editing = false }
+        }
         .onAppear { refresh() }
         .onChange(of: score) { _, _ in refresh() }
+    }
+
+    private var scoreHeader: some View {
+        HStack(spacing: 9) {
+            Button(action: close) { Label("트랙", systemImage: "chevron.left") }
+            Text("\(title) 타브").font(.system(size: 19, weight: .semibold)).lineLimit(1)
+            Spacer(minLength: 5)
+            HStack(spacing: 5) {
+                Button { seekBar(playBar - 1) } label: { Image(systemName: "chevron.left") }
+                    .accessibilityLabel("이전 마디").disabled(playBar == 0)
+                Button("\(playBar + 1) / \(score.measureCount) 마디") { jumpRequest += 1 }
+                    .monospacedDigit().help("재생 위치로")
+                Button { seekBar(playBar + 1) } label: { Image(systemName: "chevron.right") }
+                    .accessibilityLabel("다음 마디").disabled(playBar + 1 >= score.measureCount)
+            }.buttonStyle(.borderless).fixedSize()
+            Spacer(minLength: 5)
+            if !practicing {
+                Button(editing ? "편집 닫기" : "편집") { editing.toggle() }
+                Menu("저장 및 관리") {
+                    Button("프로젝트 저장", action: saveProject)
+                    Button("편집본 저장", action: save)
+                    Button("편집본 불러오기") {
+                        load()
+                        undoStack.removeAll()
+                        redoStack.removeAll()
+                    }
+                    Divider()
+                    Button("타브 다시 만들기") { confirmingRebuild = true }
+                }.fixedSize()
+                Button("PDF 저장", action: savePDF)
+            }
+            Button(practicing ? "집중 종료" : "집중 모드") {
+                selected = nil
+                editing = false
+                practicing.toggle()
+                jumpRequest += 1
+            }.buttonStyle(AppButton(primary: true))
+        }.buttonStyle(AppButton())
+    }
+
+    private func seekBar(_ bar: Int) {
+        guard (0..<score.measureCount).contains(bar) else { return }
+        seek(score.time(for: bar * score.ticksPerBar) + 0.001)
+        jumpRequest += 1
+    }
+
+    private var scoreOptions: some View {
+        HStack(spacing: 8) {
+            TextField("BPM", text: $tempoEntry)
+                .textFieldStyle(.roundedBorder).frame(width: 62).focused($tempoFocused).onSubmit(applyTempo)
+            Button("BPM 적용", action: applyTempo).buttonStyle(AppButton())
+            Text(score.tempoDetected ? "자동 추정" : "BPM 확인")
+                .font(.system(size: 11)).foregroundStyle(Palette.muted)
+            Picker("박자표", selection: Binding(get: { score.beatsPerBar }, set: { value in
+                var copy = score
+                copy.beatsPerBar = value
+                commit(copy)
+            })) {
+                ForEach(2...7, id: \.self) { Text("\($0)/4").tag($0) }
+            }.labelsHidden().frame(width: 66)
+            Spacer()
+            Button {
+                guard let previous = undoStack.popLast() else { return }
+                redoStack.append(score)
+                update(previous)
+            } label: { Image(systemName: "arrow.uturn.backward") }
+            .disabled(undoStack.isEmpty)
+            .help("실행 취소").accessibilityLabel("실행 취소")
+            Button {
+                guard let next = redoStack.popLast() else { return }
+                undoStack.append(score)
+                update(next)
+            } label: { Image(systemName: "arrow.uturn.forward") }
+            .disabled(redoStack.isEmpty)
+            .help("다시 실행").accessibilityLabel("다시 실행")
+            Toggle("재생 따라가기", isOn: $following).toggleStyle(.switch).controlSize(.small)
+        }
     }
 
     @State private var jumpRequest = 0
@@ -142,6 +178,7 @@ struct RhythmTabView<Transport: View>: View {
     }
 
     private func applyTempo() {
+        tempoFocused = false
         guard let tempo = Double(tempoEntry.replacingOccurrences(of: ",", with: ".")), tempo.isFinite else {
             tempoEntry = String(format: "%.1f", score.bpm)
             return
@@ -271,6 +308,10 @@ struct RhythmTabView<Transport: View>: View {
                     })
                 ForEach(notes) { note in
                     Button {
+                        if practicing {
+                            seek(score.time(for: note.tick) + 0.001)
+                            return
+                        }
                         // 예전 편집본에 같은 칸의 음표가 여러 개 있으면 다시 눌러 순환한다.
                         let peers = notes.filter { $0.tick == note.tick }
                         let index = peers.firstIndex { $0.id == selected } ?? -1

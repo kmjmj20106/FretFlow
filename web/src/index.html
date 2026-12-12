@@ -18,7 +18,7 @@
 <header class="app-header">
   <a class="skip-link" href="#drop-zone">작업판으로 이동</a>
   <div class="header-content wrap">
-    <a class="brand" href="/" aria-label="FretFlow 홈"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>FretFlow</a>
+    <a class="brand" href="#drop-zone" aria-label="작업판 위로"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>FretFlow</a>
     <div class="toolbar">
       <button id="open-audio" class="primary" type="button" title="8분 이내의 음원을 선택하거나 화면에 놓으세요">음원 열기</button>
       <input id="audio-file" type="file" accept="audio/*,.flac" aria-label="음원 선택" hidden>
@@ -41,6 +41,7 @@
       <p id="project-info">최대 8분 · 음원은 이 기기에서 처리</p></div>
     </div>
     <div class="project-actions">
+      <button id="shortcuts" type="button" aria-haspopup="dialog" aria-controls="key-guide" title="키보드 단축키">단축키</button>
       <button id="save" type="button">프로젝트 저장</button>
       <button class="primary" id="separate" hidden type="button">분리 시작</button>
       <button id="cancel" type="button" hidden>취소</button>
@@ -51,25 +52,35 @@
   <section class="transport" aria-label="재생">
     <div class="player-buttons">
       <button class="icon-only" id="rewind" type="button" aria-label="처음으로" title="처음으로"></button>
-      <button class="primary icon-only" id="play" type="button" aria-label="재생" title="재생 (Space)"></button>
+      <button class="icon-only skip" id="back-five" type="button" aria-label="5초 뒤로" title="5초 뒤로 (←)" aria-keyshortcuts="ArrowLeft"><span>5</span></button>
+      <button class="primary icon-only" id="play" type="button" aria-label="재생" title="재생 (Space)" aria-keyshortcuts="Space"></button>
+      <button class="icon-only skip" id="forward-five" type="button" aria-label="5초 앞으로" title="5초 앞으로 (→)" aria-keyshortcuts="ArrowRight"><span>5</span></button>
     </div>
-    <output id="clock">0:00 / 0:00</output>
+    <div class="time-display">
+      <output id="clock" aria-live="off"><span id="elapsed">0:00</span><span class="time-divider"> / </span><span id="duration">0:00</span></output>
+      <span class="key-hint" aria-hidden="true"><kbd>Space</kbd> <span id="play-action">재생</span></span>
+    </div>
     <div class="timeline">
       <canvas id="waveform" aria-hidden="true"></canvas>
       <div id="time-ruler" aria-hidden="true"></div>
       <span id="play-marker" aria-hidden="true"></span>
       <input id="seek" type="range" step="0.01" min="0" max="1" value="0" aria-label="재생 위치">
     </div>
-    <select id="source" aria-label="재생 소스"><option value="original">원본</option><option value="tracks">선택 트랙</option><option value="youtube" hidden>YouTube</option></select>
-    <select id="speed" aria-label="재생 속도"><option value="1">1×</option><option value="0.75">0.75×</option><option value="0.5">0.5×</option></select>
+    <label class="source-control transport-option"><span>재생 소스</span><select id="source" aria-label="재생 소스"><option value="original">원본</option><option value="tracks">선택 트랙</option><option value="youtube" hidden>YouTube</option></select></label>
+    <label class="speed-control transport-option"><span>속도</span><select id="speed" aria-label="재생 속도"><option value="1">1×</option><option value="0.75">0.75×</option><option value="0.5">0.5×</option></select></label>
   </section>
   <section class="workspace" aria-label="음원 작업판">
     <aside class="sidebar" aria-label="영상과 분리 트랙">
       <section class="track-panel" aria-labelledby="track-title">
-        <div class="panel-heading"><h2 id="track-title">트랙</h2><span id="track-count" hidden></span></div>
+        <div class="panel-heading">
+          <h2 id="track-title">트랙</h2><span id="track-count" hidden></span>
+          <button id="track-toggle" type="button" aria-expanded="false" aria-controls="track-content" aria-label="트랙 목록"></button>
+        </div>
+        <div id="track-content">
         <p class="field-hint" id="tracks-empty">음원 분리를 시작하면 악기별 트랙이 여기에 표시돼요.</p>
         <div id="tracks"></div>
         <button id="export-tracks" hidden type="button">선택 WAV 저장</button>
+        </div>
       </section>
       <section class="sources">
         <details id="video-details">
@@ -106,13 +117,24 @@
       <div class="score-top">
         <div class="score-caption">
           <h2 id="score-title">타브 악보</h2>
-          <span id="score-part"></span>
+          <div id="part-controls" hidden>
+            <select id="part-select" aria-label="악보 트랙"></select>
+            <span id="score-part"></span>
+            <button type="button" class="icon-only" id="part-solo" aria-pressed="false" aria-label="현재 악보 트랙만 듣기" title="현재 악보 트랙만 듣기"></button>
+          </div>
+          <div id="bar-nav" role="group" aria-label="마디 이동" hidden>
+            <button id="bar-prev" type="button" aria-label="이전 마디" title="이전 마디"></button>
+            <label><input id="bar-number" type="number" min="1" step="1" aria-label="이동할 마디" title="마디 번호를 입력하고 Enter를 누르세요"><span id="bar-total"></span></label>
+            <button id="bar-next" type="button" aria-label="다음 마디" title="다음 마디"></button>
+          </div>
+          <button id="tools-toggle" type="button" aria-expanded="false" aria-controls="score-controls">편집 도구</button>
           <label id="bar-fit" class="control" hidden>한 줄
             <select id="measure-limit" aria-label="한 줄 최대 마디 수">
               <option value="4">자동</option><option value="3">3마디</option>
               <option value="2">2마디</option><option value="1">1마디</option>
             </select>
           </label>
+          <button type="button" id="practice" aria-pressed="false" title="악보를 크게 보고 연주하기" hidden>집중 모드</button>
         </div>
         <div id="score-controls" hidden>
           <div class="score-options">
@@ -157,6 +179,21 @@
     </section>
   </section>
 </main>
+<dialog id="key-guide" aria-labelledby="guide-title">
+  <div class="guide-title"><h2 id="guide-title">키보드 단축키</h2>
+    <form method="dialog"><button id="guide-close" class="icon-only" aria-label="닫기" autofocus></button></form>
+  </div>
+  <dl>
+    <div><dt>재생 · 일시정지</dt><dd><kbd>Space</kbd></dd></div>
+    <div><dt>5초 뒤로 · 앞으로</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd></div>
+    <div><dt>버튼 실행 · 음표 선택</dt><dd><kbd>Enter</kbd></dd></div>
+    <div><dt>실행 취소</dt><dd><kbd>Ctrl / ⌘</kbd> <kbd>Z</kbd></dd></div>
+    <div><dt>다시 실행</dt><dd><kbd>Ctrl / ⌘</kbd> <kbd>Shift</kbd> <kbd>Z</kbd></dd></div>
+    <div><dt>선택한 음표 삭제</dt><dd><kbd>Delete</kbd></dd></div>
+    <div><dt>편집 닫기 · 집중 모드 종료</dt><dd><kbd>Esc</kbd></dd></div>
+  </dl>
+  <p>숫자나 주소를 입력할 때는 재생 단축키가 꺼집니다.</p>
+</dialog>
 <div id="drop-message" hidden>음원, 악보 또는 프로젝트 파일을 여기에 놓으세요</div>
 </body>
 </html>

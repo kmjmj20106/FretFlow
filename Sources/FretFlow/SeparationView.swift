@@ -6,6 +6,7 @@ struct SeparationView: View {
     @State private var youtubeLink = ""
     @State private var scrubbing = false
     @State private var scrubTime = 0.0
+    @State private var practicing = false
 
     var body: some View {
         Group {
@@ -14,34 +15,38 @@ struct SeparationView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     errorMessage
                     if model.work != nil { progressPanel }
-                    RhythmTabView(title: track.title, score: score, playhead: model.playhead,
+                    RhythmTabView(title: track.title, score: score, practicing: $practicing, playhead: model.playhead,
                                   playing: model.isPlaying, seek: model.seek,
                                   update: { model.updateScore($0, for: id) },
                                   save: { model.exportTab(id) }, savePDF: { model.exportTabPDF(id) },
-                                  load: { model.importTab(id) }, close: model.closeTab,
+                                  load: { model.importTab(id) }, close: { practicing = false; model.closeTab() },
                                   saveProject: model.saveProject, regenerate: { model.transcribe(track, regenerate: true) }, transport: transport)
                     .id(id)
                 }
-                .padding(20)
+                .padding(practicing ? 8 : 18)
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        HStack {
-                            Text("음원 분리").font(.system(size: 30, weight: .semibold))
-                                .accessibilityAddTraits(.isHeader)
-                            Spacer()
-                            Button("로컬 악보 작업판", action: model.openLocalStudio).buttonStyle(AppButton())
-                        }
-                        inputPanel
-                        errorMessage
-                        if model.work != nil { progressPanel }
-                        if model.input != nil { Panel { transport } }
-                        if !model.tracks.isEmpty { tracksPanel }
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Text("음원 분리").font(.system(size: 26, weight: .semibold))
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        Button("로컬 악보 작업판", action: model.openLocalStudio).buttonStyle(AppButton())
                     }
-                    .padding(30)
+                    if model.input != nil { transport }
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            inputPanel
+                            errorMessage
+                            if model.work != nil { progressPanel }
+                            if !model.tracks.isEmpty { tracksPanel }
+                        }
+                    }
                 }
+                .padding(24)
             }
         }
+        .background(PlaybackKeys(model: model, input: model.input, track: model.activeTab))
+        .onChange(of: model.input) { _, _ in practicing = false }
         .onAppear { model.refreshEngine() }
     }
 
@@ -124,38 +129,84 @@ struct SeparationView: View {
     }
 
     private var transport: some View {
-        HStack(spacing: 13) {
+        HStack(spacing: 12) {
+            HStack(spacing: 5) {
+                seekButton("backward.end.fill", "처음으로", 0)
+                seekButton("gobackward.5", "5초 뒤로 (←)", model.playhead - 5)
                 Button {
                     model.togglePlayback()
                 } label: {
-                    Image(systemName: model.isPlaying ? "pause.fill" : "play.fill").frame(width: 16)
+                    Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 17)).foregroundStyle(Palette.background)
+                        .frame(width: 42, height: 42).background(Palette.accent, in: Circle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel(model.isPlaying ? "일시정지" : "재생")
-                .buttonStyle(AppButton(primary: true))
+                .help("재생 · 일시정지 (Space)")
                 .disabled(!model.canPlay)
-                Picker("재생 소스", selection: $model.playOriginal) {
-                    Text("원본").tag(true)
-                    Text("선택 트랙").tag(false)
-                }
-                .labelsHidden().pickerStyle(.segmented).frame(width: 146)
-                Slider(value: Binding(get: { scrubbing ? scrubTime : model.playhead }, set: {
-                    scrubTime = $0
-                    if !scrubbing { model.seek($0) }
-                }),
-                       in: 0...max(0.01, model.duration ?? 0)) { editing in
-                    if editing { scrubTime = model.playhead } else { model.seek(scrubTime) }
-                    scrubbing = editing
-                }
-                .accessibilityLabel("재생 위치")
+                .opacity(model.canPlay ? 1 : 0.45)
+                seekButton("goforward.5", "5초 앞으로 (→)", model.playhead + 5)
+            }
+            VStack(alignment: .leading, spacing: 4) {
                 Text("\(time(scrubbing ? scrubTime : model.playhead)) / \(time(model.duration ?? 0))")
-                    .font(.system(size: 11, design: .monospaced)).foregroundStyle(Palette.muted)
-                Picker("속도", selection: $model.speed) {
-                    Text("0.5×").tag(0.5)
-                    Text("0.75×").tag(0.75)
-                    Text("1×").tag(1.0)
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                Text(model.isPlaying ? "Space  일시정지" : "Space  재생")
+                    .font(.system(size: 10)).foregroundStyle(Palette.muted)
+            }.fixedSize()
+            Slider(value: Binding(get: { scrubbing ? scrubTime : model.playhead }, set: {
+                scrubTime = $0
+                if !scrubbing { model.seek($0) }
+            }), in: 0...max(0.01, model.duration ?? 0)) { editing in
+                if editing { scrubTime = model.playhead } else { model.seek(scrubTime) }
+                scrubbing = editing
+            }
+            .accessibilityLabel("재생 위치").tint(Palette.accent)
+            if !model.tracks.isEmpty {
+                Picker("재생 소스", selection: Binding(get: { model.playOriginal }, set: model.selectSource)) {
+                    Text("원본").tag(true)
+                    Text(model.soloTrack == nil ? "선택 트랙" : "솔로").tag(false)
                 }
-                .labelsHidden().frame(width: 68)
+                .labelsHidden().pickerStyle(.segmented).frame(width: 125)
+            }
+            Picker("속도", selection: $model.speed) {
+                Text("0.5×").tag(0.5)
+                Text("0.75×").tag(0.75)
+                Text("1×").tag(1.0)
+            }
+            .labelsHidden().frame(width: 70).help("재생 속도")
+            if let active = model.activeTab {
+                Divider().frame(height: 22)
+                Menu {
+                    ForEach(model.tracks.filter { model.scores[$0.id] != nil }) { track in
+                        Button {
+                            model.switchTab(track.id)
+                        } label: {
+                            if active == track.id { Label(track.title, systemImage: "checkmark") }
+                            else { Text(track.title) }
+                        }
+                    }
+                } label: { Image(systemName: "music.note.list") }
+                .fixedSize().help("악보 트랙 바꾸기").accessibilityLabel("악보 트랙 바꾸기")
+                Button { model.solo(active) } label: {
+                    Image(systemName: "headphones").font(.system(size: 16))
+                        .foregroundStyle(model.soloTrack == active ? Palette.accent : Palette.text)
+                        .frame(width: 31, height: 32)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(model.soloTrack == active ? "솔로 해제" : "현재 악보만 듣기")
+                .help(model.soloTrack == active ? "이전 재생 선택으로 복귀" : "현재 악보만 듣기")
+            }
         }
+        .padding(.horizontal, 13).padding(.vertical, 10)
+        .background(Palette.raised.opacity(0.7), in: RoundedRectangle(cornerRadius: 14))
+        .disabled(model.work != nil)
+    }
+
+    private func seekButton(_ icon: String, _ label: String, _ position: Double) -> some View {
+        Button { model.seek(position) } label: {
+            Image(systemName: icon).font(.system(size: 16))
+                .frame(width: 29, height: 36).contentShape(Rectangle())
+        }.buttonStyle(.plain).help(label).accessibilityLabel(label)
     }
 
     private var progressPanel: some View {
@@ -191,7 +242,8 @@ struct SeparationView: View {
                                                           set: { model.setSelected(track.id, selected: $0) }))
                             .toggleStyle(.checkbox)
                         Spacer()
-                        Button("이 트랙만 재생") { model.solo(track.id) }
+                        Button(model.soloTrack == track.id ? "솔로 해제" : "이 트랙만 재생") { model.solo(track.id, start: true) }
+                            .buttonStyle(AppButton(primary: model.soloTrack == track.id))
                         if track.stem.tabInstrument != nil {
                             Button(model.scores[track.id] == nil ? "타브 만들기" : "타브 열기") {
                                 model.transcribe(track)

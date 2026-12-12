@@ -12,6 +12,10 @@ Use the practice studio to identify chords, find playable fingerings, and try th
 
 The studio opens with a 30-second demo, **Midnight Drive**. Click the headphones to solo a track and click again to restore the previous selection. Choose fewer measures per line under **한 줄 (Measures per line)** to enlarge the notation and fret numbers.
 
+**Playback shortcuts**
+
+Press `Space` to play or pause and `←` or `→` to skip five seconds. Text and number fields keep their normal typing behavior. Use the arrows beside the measure counter to move between measures. On the web, enter a measure number to jump there. In **집중 모드 (Focus mode)**, click a note to seek and press `Esc` to return. On small screens, tap **트랙 (Tracks)** or **편집 도구 (Editing tools)** to expand the controls.
+
 1. [Open FretFlow](https://fretflow-web.vercel.app) and select an audio file up to eight minutes long. Support for WAV, MP3, M4A and FLAC depends on the browser.
 2. For a solo recording or a stem, click **기타 타브 만들기 (Guitar Tab)** or **베이스 타브 만들기 (Bass Tab)** to transcribe it directly. For a full mix, click **분리 시작 (Separate)**. The web model estimates guitar, bass, vocals, drums and piano. **선택 WAV 저장 (Save Selected WAV)** downloads the checked tracks. The web separator estimates one guitar stem and can split it when it detects strongly distinct left and right positions. The first run downloads a 136 MB model.
 3. Click **타브 만들기 (Create Tab)** on a guitar or bass track. Automatic guitar transcription supports simultaneous notes. Edit notes, frets and tempo, and follow the score as the source or selected tracks play. Guitar transcription automatically analyzes both channels. Use **타브 다시 만들기 (Regenerate Tab)** to rebuild an existing score. **P.M.** marks probable palm muting and can be edited.

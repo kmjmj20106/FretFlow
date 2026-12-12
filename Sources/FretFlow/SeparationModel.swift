@@ -97,8 +97,10 @@ final class SeparationModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published private(set) var activeTab: String?
     @Published private(set) var selectedTracks = Set<String>()
     @Published private(set) var isPlaying = false
+    @Published private(set) var soloTrack: String?
+    private var beforeSolo: (selected: Set<String>, original: Bool)?
     @Published private(set) var playhead = 0.0
-    @Published var playOriginal = false {
+    @Published private(set) var playOriginal = false {
         didSet {
             if playOriginal != oldValue { pausePlayback() }
         }
@@ -613,9 +615,23 @@ final class SeparationModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
     }
 
+    func selectSource(original: Bool) {
+        guard original != playOriginal else { return }
+        let resume = isPlaying
+        pausePlayback()
+        if let beforeSolo { selectedTracks = beforeSolo.selected }
+        beforeSolo = nil
+        soloTrack = nil
+        playOriginal = original
+        if resume && canPlay { togglePlayback() }
+    }
+
     func setSelected(_ id: String, selected: Bool) {
-        let resume = isPlaying && !playOriginal
-        if resume { pausePlayback() }
+        let resume = isPlaying
+        beforeSolo = nil
+        soloTrack = nil
+        playOriginal = false
+        if resume && isPlaying { pausePlayback() }
         if selected {
             if let track = tracks.first(where: { $0.id == id }), track.stem.tabInstrument == .guitar {
                 if track.part == nil {
@@ -631,11 +647,27 @@ final class SeparationModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         if resume { togglePlayback() }
     }
 
-    func solo(_ id: String) {
+    func solo(_ id: String, start: Bool = false) {
+        let resume = isPlaying
         pausePlayback()
-        selectedTracks = [id]
-        playOriginal = false
-        togglePlayback()
+        if soloTrack == id, let previous = beforeSolo {
+            selectedTracks = previous.selected
+            playOriginal = previous.original
+            beforeSolo = nil
+            soloTrack = nil
+        } else {
+            if beforeSolo == nil { beforeSolo = (selectedTracks, playOriginal) }
+            soloTrack = id
+            selectedTracks = [id]
+            playOriginal = false
+        }
+        if resume || (start && soloTrack != nil) { togglePlayback() }
+    }
+
+    func switchTab(_ id: String) {
+        guard work == nil, id != activeTab, scores[id] != nil else { return }
+        if soloTrack != nil, soloTrack == activeTab { solo(id) }
+        activeTab = id
     }
 
     var canPlay: Bool { playOriginal ? input != nil : !selectedTracks.isEmpty }
@@ -829,6 +861,8 @@ final class SeparationModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         scores.removeAll()
         referenceBeat = nil
         selectedTracks.removeAll()
+        beforeSolo = nil
+        soloTrack = nil
         activeTab = nil
         if let outputDirectory { try? fm.removeItem(at: outputDirectory) }
         outputDirectory = nil

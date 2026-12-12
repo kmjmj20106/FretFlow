@@ -22,6 +22,14 @@ final class TabTranscriptionTests {
         expectEqual(reloaded, score)
         expect(reloaded.isValid(for: .guitar, audioDuration: 7))
 
+        var ending = score
+        ending.bpm = 48 * 15 / ending.duration
+        ending.offset = -0.005
+        ending.notes = []
+        expectEqual(ending.lastTick, 48)
+        ending.notes = [TabScoreNote(tick: 47, length: 2, frets: [0, nil, nil, nil, nil, nil])]
+        expectEqual(ending.lastTick, 49)
+
         var rapid = score
         for index in rapid.notes.indices {
             rapid.notes[index].tick = index

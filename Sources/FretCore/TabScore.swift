@@ -137,7 +137,11 @@ public struct TabScore: Codable, Equatable, Sendable {
 
     public var tickSeconds: Double { 60 / bpm / Double(Self.ticksPerBeat) }
     public var ticksPerBar: Int { beatsPerBar * Self.ticksPerBeat }
-    public var lastTick: Int { max(tick(at: duration) + 1, notes.map { $0.tick + $0.length }.max() ?? 0) }
+    public var lastTick: Int {
+        // 끝 경계의 짧은 싱크 오차가 인쇄할 때 빈 마디로 넘어가지 않게 한다.
+        let audioEnd = Int(((duration - offset) / tickSeconds).rounded())
+        return max(1, audioEnd, notes.lazy.map { $0.tick + $0.length }.max() ?? 0)
+    }
     public func time(for tick: Int) -> Double { offset + Double(tick) * tickSeconds }
     public func tick(at seconds: Double) -> Int { max(0, Int(floor((seconds - offset) / tickSeconds))) }
 

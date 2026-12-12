@@ -3,7 +3,7 @@ import test from "node:test";
 import { exporter, importer } from "@coderline/alphatab";
 import { groupMeasures, rescaleNotes } from "../src/notation.js";
 import { importNotation } from "../src/score-import.js";
-import { scoreSeconds, scoreTick } from "../src/score-time.js";
+import { scoreMeasures, scoreSeconds, scoreTick } from "../src/score-time.js";
 import { transcribe } from "../src/transcribe.js";
 import { RATE, stereoWave } from "../src/wave.js";
 
@@ -95,4 +95,17 @@ test("BPM 변경 시 동시음은 묶고 서로 다른 어택은 덮어쓰지 �
   assert.deepEqual(result.map(n=>n.tick),[1,2,3,5,5]);
   assert.deepEqual(result.map(n=>n.length),[1,1,2,4,4]);
   assert.equal(notes[0].tick,2);
+});
+
+test("싱크 오차로 빈 마디를 추가하지 않고 마지막 마디에 이어진 음은 보존한다", ()=>{
+  const score={bpm:96,beatsPerBar:4,duration:30,offset:-.005,notes:[]};
+  assert.equal(scoreMeasures(score),12);
+  score.notes=[{tick:191,length:2}];
+  assert.equal(scoreMeasures(score),13);
+  score.tempoMap=[{tick:16,bpm:120}];
+  score.notes=[];
+  score.duration=4.5;
+  assert.equal(scoreMeasures(score),2);
+  score.duration+=.1;
+  assert.equal(scoreMeasures(score),3);
 });

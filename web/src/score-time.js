@@ -21,6 +21,15 @@ export function scoreTick(score, seconds) {
   return Math.max(0,Math.floor(last+(seconds-time)*bpm/15+1e-8));
 }
 
+export function scoreMeasures(score) {
+  // 마디 경계에 걸친 작은 싱크 오차만 반올림하고 실제 음표나 붙임줄은 끝까지 보인다.
+  const tick=scoreTick(score,score.duration);
+  const midpoint=(scoreSeconds(score,tick)+scoreSeconds(score,tick+1))/2;
+  const audioEnd=tick+Number(score.duration>=midpoint);
+  const end=score.notes.reduce((last,n)=>Math.max(last,n.tick+n.length),audioEnd);
+  return Math.max(1,Math.ceil(end/(score.beatsPerBar*4)));
+}
+
 export function alignTime(anchors, time, inverse=false, offset=0) {
   const source=inverse?"video":"score", target=inverse?"score":"video";
   if (!anchors.length) return time+(inverse?-offset:offset);

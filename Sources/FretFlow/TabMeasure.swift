@@ -3,9 +3,7 @@ import SwiftUI
 
 extension TabScore {
     var measureCount: Int {
-        let audioEnd = Int(ceil((duration - offset) / tickSeconds))
-        let end = max(audioEnd, notes.map { $0.tick + $0.length }.max() ?? 0, 1)
-        return (end + ticksPerBar - 1) / ticksPerBar
+        (lastTick + ticksPerBar - 1) / ticksPerBar
     }
 
     var measuresPerSystem: Int {

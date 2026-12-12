@@ -5,7 +5,7 @@ import { setupIcons, playIcon, trackIcon, downloadIcon, soloIcon, checkIcon, sco
 import { newProject, openProject, saveProject, saveTracks } from "./project.js";
 import { MAX_SECONDS, RATE } from "./wave.js";
 import { openPDF, paintPDF } from "./pdf-score.js";
-import { addAnchor, alignTime, scoreSeconds, scoreTick } from "./score-time.js";
+import { addAnchor, alignTime, scoreMeasures, scoreSeconds, scoreTick } from "./score-time.js";
 import { mountVideo, parseVideoURL, VIDEO_OFFSET_LIMIT, watchURL } from "./youtube.js";
 
 if (crossOriginIsolated && !("credentialless" in HTMLIFrameElement.prototype) && location.pathname !== "/watch") {
@@ -569,7 +569,7 @@ function updateAnchorControls() {
     $("anchor-controls").hidden=!video||!(score||pdf);
     $("sync-position-label").textContent=pdf?"PDF 쪽":"마디";
     const input=$("sync-position");
-    input.max=pdf||Math.max(1,score?Math.ceil((scoreTick(score,score.duration-.0001)+1)/(score.beatsPerBar*4)):1);
+    input.max=pdf||(score?scoreMeasures(score):1);
     if (pdf) input.value=project.pdfPage;
     const count=video?.anchors.length??0;
     $("clear-anchors").hidden=!count;
@@ -793,8 +793,7 @@ function renderScore() {
     const ticks=score.beatsPerBar*4, perSystem=measuresPerSystem(score);
     score.notes.sort((a,b)=>a.tick-b.tick);
     const groups=groupMeasures(score.notes,ticks);
-    const end=score.notes.reduce((last,n)=>Math.max(last,n.tick+n.length),scoreTick(score,score.duration-.0001)+1);
-    const bars=Math.max(1,Math.ceil(end/ticks));
+    const bars=scoreMeasures(score);
     for(let bar=0;bar<bars;bar+=perSystem) {
         const system=document.createElement("div"); system.className="system";
         let top = 0;

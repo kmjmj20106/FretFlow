@@ -111,12 +111,28 @@ public struct TabScore: Codable, Equatable, Sendable {
         offset = beat.offset
         tempoDetected = beat.detected
         let unit = 60 / bpm / Double(Self.ticksPerBeat)
-        notes = transcription.events.map { event in
-            TabScoreNote(tick: max(0, Int(((event.start - beat.offset) / unit).rounded())),
-                         length: Self.closestLength(event.duration / unit),
-                         chord: event.chord, frets: event.frets, slide: event.slide)
+        // 단선율의 같은 칸에 짧은 경과음이 겹치면 가장 오래 유지된 음을 쓴다.
+        let events = Dictionary(grouping: transcription.events) { event in
+            max(0, Int(((event.start - beat.offset) / unit).rounded()))
         }
-        sortNotes()
+        let ticks = events.keys.sorted()
+        notes = []
+        for (index, tick) in ticks.enumerated() {
+            guard let atTick = events[tick] else { continue }
+            let next = index + 1 < ticks.count ? ticks[index + 1] : tick + 16
+            let candidates: [TabEvent]
+            if transcription.instrument == .bass, let sustained = atTick.max(by: { $0.duration < $1.duration }) {
+                candidates = [sustained]
+            } else {
+                candidates = atTick
+            }
+            for event in candidates {
+                let length = Self.closestLength(event.duration / unit)
+                let held = Self.lengths.last(where: { $0 <= next - tick && $0 <= length }) ?? 1
+                notes.append(TabScoreNote(tick: tick, length: held, chord: event.chord,
+                                          frets: event.frets, slide: event.slide))
+            }
+        }
     }
 
     public var tickSeconds: Double { 60 / bpm / Double(Self.ticksPerBeat) }
@@ -125,17 +141,37 @@ public struct TabScore: Codable, Equatable, Sendable {
     public func time(for tick: Int) -> Double { offset + Double(tick) * tickSeconds }
     public func tick(at seconds: Double) -> Int { max(0, Int(floor((seconds - offset) / tickSeconds))) }
 
-    public mutating func setTempo(_ tempo: Double) {
-        guard tempo.isFinite else { return }
-        let oldUnit = tickSeconds
-        bpm = min(300, max(35, tempo))
-        let ratio = oldUnit / tickSeconds
-        for index in notes.indices {
-            notes[index].tick = Int((Double(notes[index].tick) * ratio).rounded())
-            notes[index].length = Self.closestLength(Double(notes[index].length) * ratio)
+    @discardableResult
+    public mutating func setTempo(_ tempo: Double) -> Bool {
+        guard tempo.isFinite else { return false }
+        let nextBPM = min(300, max(35, tempo))
+        let ratio = nextBPM / bpm
+        var adjusted = notes.sorted { $0.tick < $1.tick }
+        var previous = -1, previousSource = -1
+        for index in adjusted.indices {
+            let original = adjusted[index].tick
+            let target = Double(original) * ratio
+            let tick = original == previousSource ? previous : max(previous + 1, Int(target.rounded()))
+            // 16분음표 한 칸보다 더 밀린 음이 생기면 기존 편집본을 유지한다.
+            guard tick <= 16_000, abs(Double(tick) - target) <= 1 else { return false }
+            adjusted[index].tick = tick
+            previous = tick
+            previousSource = original
         }
+        var next = 16_016
+        for index in adjusted.indices.reversed() {
+            let tick = adjusted[index].tick
+            if index + 1 < adjusted.count, adjusted[index + 1].tick > tick {
+                next = adjusted[index + 1].tick
+            }
+            let target = Double(adjusted[index].length) * ratio
+            adjusted[index].length = Self.lengths.filter { $0 <= next - tick }
+                .min { abs(Double($0) - target) < abs(Double($1) - target) } ?? 1
+        }
+        notes = adjusted
+        bpm = nextBPM
         tempoDetected = false
-        sortNotes()
+        return true
     }
 
     public mutating func sortNotes() {

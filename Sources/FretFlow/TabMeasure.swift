@@ -9,7 +9,8 @@ extension TabScore {
     }
 
     var measuresPerSystem: Int {
-        beatsPerBar <= 4 ? 4 : 3
+        if beatsPerBar <= 3 { return 4 }
+        return beatsPerBar <= 5 ? 3 : 2
     }
 }
 
@@ -35,7 +36,7 @@ struct TabMeasure: View {
     var left: CGFloat { systemStart ? (bar == 0 ? 31 : 23) : 0 }
 
     static func height(strings: Int, scale: CGFloat) -> CGFloat {
-        (94 + CGFloat(6 * strings)) * scale
+        (114 + CGFloat(6 * strings)) * scale
     }
 
     func spacing(in width: CGFloat) -> CGFloat {
@@ -53,8 +54,8 @@ struct TabMeasure: View {
 
     private func draw(_ ctx: GraphicsContext, width: CGFloat) {
         let spacing = spacing(in: width)
-        let staffBottom: CGFloat = 52
-        let tabTop: CGFloat = 79
+        let staffBottom: CGFloat = 64
+        let tabTop: CGFloat = 98
         let stringCount = instrument.openNotes.count
         let tabBottom = tabTop + CGFloat(stringCount - 1) * 7
         let middleStep = instrument == .bass ? 18 : 30
@@ -82,7 +83,7 @@ struct TabMeasure: View {
 
         if let playPosition {
             let tick = max(0, min(Double(ticksPerBar), playPosition - Double(firstTick)))
-            let position = left + CGFloat(tick) * spacing
+            let position = left + min(CGFloat(ticksPerBar) - 0.1, CGFloat(tick) + 0.5) * spacing
             ctx.fill(Path(CGRect(x: position, y: 16, width: max(1, spacing * 0.14), height: tabBottom - 11)),
                      with: .color(accent.opacity(0.22)))
         }
@@ -107,34 +108,37 @@ struct TabMeasure: View {
                 text(letter, 7, tabTop + CGFloat(index) * 7, font: 7.7, color: ink)
             }
             if bar == 0 {
-                text(String(beatsPerBar), 22, 35, font: 12, color: ink, serif: true)
-                text("4", 22, 46, font: 12, color: ink, serif: true)
+                text(String(beatsPerBar), 22, staffBottom - 17, font: 12, color: ink, serif: true)
+                text("4", 22, staffBottom - 6, font: 12, color: ink, serif: true)
             }
         }
 
         let onsets = Dictionary(grouping: notes, by: \.tick)
         let ordered = onsets.keys.sorted()
-        let events = ordered.compactMap { onsets[$0]?.first }
+        let events = ordered.compactMap { tick in
+            onsets[tick]?.first(where: { $0.id == selected }) ?? onsets[tick]?.first
+        }
         var stems = [(x: CGFloat, top: CGFloat, bottom: CGFloat, flags: Int, tick: Int, length: Int, color: Color)]()
         var previousPitch = [Int: (x: CGFloat, fret: Int)]()
         var previousTick = -8
+        var sharpenedSteps = Set<Int>()
         for (index, note) in events.enumerated() {
             let x = column(note.tick)
             let lit = playPosition.map { $0 >= Double(note.tick) && $0 < Double(note.tick + note.length) } ?? false
             let color = lit || onsets[note.tick, default: []].contains { $0.id == selected } ? accent : ink
-            if let chord = note.chord {
-                text(chord, x, 13, font: 8.5, color: color, serif: true)
+            if let chord = note.chord, index == 0 || chord != events[index-1].chord || note.tick - previousTick > 4 {
+                text(chord, max(x, left + 5), 9, font: 8.5, color: color, serif: true)
             }
-            if note.palmMute == true && (index == 0 || events[index-1].palmMute != true) {
-                text("P.M.", x, 22, font: 6.5, color: muted, serif: true)
+            if note.palmMute == true && (index == 0 || events[index-1].palmMute != true || note.tick - previousTick > 4) {
+                text("P.M.", max(x, left + 6), 18, font: 6.5, color: muted, serif: true)
             }
             let peers = onsets[note.tick, default: []]
-            var lowest = staffBottom
-            var highest = staffBottom
+            var lowest = -CGFloat.infinity
+            var highest = CGFloat.infinity
             var lowestTab: CGFloat = tabTop
             var positions = [Int: (x: CGFloat, fret: Int)]()
             for string in 0..<stringCount {
-                guard let fret = peers.lazy.compactMap({ $0.frets[string] }).first else { continue }
+                guard let fret = note.frets[string] ?? peers.lazy.compactMap({ $0.frets[string] }).first else { continue }
                 let row = tabTop + CGFloat(stringCount - 1 - string) * 7
                 lowestTab = max(lowestTab, row)
                 let boxWidth = min(spacing * 0.90, fret >= 10 ? 10 : 6.5)
@@ -149,23 +153,27 @@ struct TabMeasure: View {
                 positions[string] = (x, fret)
 
                 let position = pitch(instrument.openNotes[string], fret)
-                let outside = position.step > 16 || position.step < -6
-                let staffStep = outside ? position.step - (position.step > 16 ? 7 : -7) : position.step
-                let centerY = staffBottom - CGFloat(staffStep) * 3
-                let headY = max(13, min(68, centerY))
-                if outside && index % 2 == 0 { text("8", x + 4, headY - 5, font: 6, color: muted) }
+                // 개방현 저음도 제 음높이에 그린다. 아주 높은 음만 옥타브 표시로 줄인다.
+                let outside = position.step > 14
+                let staffStep = outside ? position.step - 7 : position.step
+                let headY = staffBottom - CGFloat(staffStep) * 3
+                if outside { text("8", x + 5, headY - 4, font: 6, color: muted) }
                 if staffStep < -1 {
-                    for step in stride(from: -2, through: max(-4, staffStep), by: -2) {
+                    for step in stride(from: -2, through: staffStep, by: -2) {
                         let y = staffBottom - CGFloat(step) * 3
                         line(x - 5, y, x + 5, y, grid)
                     }
                 } else if staffStep > 9 {
-                    for step in stride(from: 10, through: min(12, staffStep), by: 2) {
+                    for step in stride(from: 10, through: staffStep, by: 2) {
                         let y = staffBottom - CGFloat(step) * 3
                         line(x - 5, y, x + 5, y, grid)
                     }
                 }
-                if position.sharp { text("♯", x - 6.5, headY, font: 8, color: color) }
+                if position.sharp {
+                    if sharpenedSteps.insert(position.step).inserted { text("♯", x - 6.5, headY, font: 8, color: color) }
+                } else if sharpenedSteps.remove(position.step) != nil {
+                    text("♮", x - 6.5, headY, font: 8, color: color)
+                }
                 let head = Path(ellipseIn: CGRect(x: x - 2.7, y: headY - 1.8, width: 5.5, height: 3.6))
                 if note.length >= 8 { ctx.stroke(head, with: .color(color), lineWidth: 0.9) }
                 else { ctx.fill(head, with: .color(color)) }
@@ -221,7 +229,7 @@ struct TabMeasure: View {
             }
         }
         if rests.allSatisfy({ $0 }) {
-            drawRest(ctx, length: 16, x: (left + width) * 0.5, y: 38)
+            drawRest(ctx, length: 16, x: (left + width) * 0.5, y: staffBottom - 12)
             return
         }
         var tick = 0
@@ -229,7 +237,7 @@ struct TabMeasure: View {
             guard rests[tick] else { tick += 1; continue }
             let gap = rests[tick...].prefix(while: { $0 }).count
             let length = [16, 8, 4, 2, 1].first { $0 <= gap && tick % $0 == 0 } ?? 1
-            drawRest(ctx, length: length, x: column(firstTick + tick), y: 39)
+            drawRest(ctx, length: length, x: column(firstTick + tick), y: staffBottom - 12)
             tick += length
         }
     }

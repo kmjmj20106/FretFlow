@@ -1,6 +1,6 @@
 {
   "name": "fretflow-web",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,8 +11,10 @@
   },
   "dependencies": {
     "@coderline/alphatab": "1.9.0",
+    "@fontsource/noto-music": "5.3.2",
     "@zip.js/zip.js": "2.25.1",
     "fft.js": "4.0.4",
+    "lucide": "0.577.0",
     "onnxruntime-web": "1.24.3",
     "pdfjs-dist": "6.5.438"
   },

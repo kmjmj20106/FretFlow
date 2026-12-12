@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import * as ort from "onnxruntime-web";
+import { createDemo } from "../src/demo.js";
 import { transcribeGuitar } from "../src/guitar-transcription.js";
 import { newProject, openProject, saveProject } from "../src/project.js";
 import { transcribe } from "../src/transcribe.js";
@@ -131,4 +132,24 @@ test("명확하게 다른 스테레오 위치가 있을 때만 기타 트랙을 
   const measure=async (blob,channel)=>power((await monoSignal(blob,4,channel)).signal);
   assert.ok(await measure(left,"left") > 20*await measure(left,"right"));
   assert.ok(await measure(right,"right") > 20*await measure(right,"left"));
+});
+
+test("독주 WAV를 다시 읽어도 피킹 주기로 템포를 찾고 침묵 구간에는 음표를 만들지 않는다", async () => {
+  const {project,files}=createDemo();
+  const guitar=files.get(project.activeTab);
+  const model=await readFile(new URL("../models/basic-pitch.onnx", import.meta.url));
+  ort.env.wasm.numThreads=1;
+  const session=await ort.InferenceSession.create(model);
+  try {
+    const tab=await transcribeGuitar(guitar,guitar.slice(),ort,session,()=>{});
+    assert.equal(tab.bpm,project.scores[project.activeTab].bpm);
+    assert.ok(tab.notes.length>40);
+    for (let i=1;i<tab.notes.length;i++) {
+      assert.ok(tab.notes[i-1].tick+tab.notes[i-1].length<=tab.notes[i].tick);
+    }
+    const silent=new Float32Array(RATE*2);
+    const input=stereoWave(silent,silent);
+    const empty=await transcribeGuitar(input,input,ort,session,()=>{});
+    assert.deepEqual(empty.notes,[]);
+  } finally { await session.release(); }
 });

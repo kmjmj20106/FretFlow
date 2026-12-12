@@ -98,6 +98,16 @@ struct SeparationView: View {
                             .buttonStyle(AppButton()).disabled(model.work != nil)
                     }
                 }
+                if model.input != nil && model.tracks.isEmpty {
+                    HStack(spacing: 10) {
+                        Text("이미 분리한 트랙이나 독주 녹음").font(.system(size: 12)).foregroundStyle(Palette.muted)
+                        Spacer()
+                        Button("원본으로 기타 타브 만들기") { model.transcribeOriginal(as: .guitar) }
+                        Button("원본으로 베이스 타브 만들기") { model.transcribeOriginal(as: .bass) }
+                    }
+                    .buttonStyle(AppButton())
+                    .disabled(model.work != nil)
+                }
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
@@ -176,7 +186,8 @@ struct SeparationView: View {
                 }
                 ForEach(model.tracks) { track in
                     HStack(spacing: 10) {
-                        Toggle(track.title, isOn: Binding(get: { model.selectedTracks.contains(track.id) },
+                        let combined = track.part == nil && model.tracks.contains { $0.stem == track.stem && $0.part != nil }
+                        Toggle(combined ? track.title + " 전체" : track.title, isOn: Binding(get: { model.selectedTracks.contains(track.id) },
                                                           set: { model.setSelected(track.id, selected: $0) }))
                             .toggleStyle(.checkbox)
                         Spacer()

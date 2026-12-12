@@ -20,7 +20,10 @@ struct RhythmTabView<Transport: View>: View {
     @State private var tempoEntry = ""
     @State private var editing = false
     @State private var confirmingRebuild = false
+    @State private var crowdedTempo = false
     @State private var grouped = [Int: [TabScoreNote]]()
+    @State private var undoStack = [TabScore]()
+    @State private var redoStack = [TabScore]()
 
     private var playTick: Int { score.tick(at: playhead) }
     private var playBar: Int { min(score.measureCount - 1, playTick / score.ticksPerBar) }
@@ -36,11 +39,13 @@ struct RhythmTabView<Transport: View>: View {
                     Toggle("재생 따라가기", isOn: $following).toggleStyle(.switch).controlSize(.small)
                     Button(editing ? "편집 닫기" : "편집") { editing.toggle() }
                     Menu("편집본") {
-                        Button("불러오기", action: load)
-                        Button("편집본 저장", action: save)
-                        if score.instrument == .guitar {
-                            Button("타브 다시 만들기") { confirmingRebuild = true }
+                        Button("불러오기") {
+                            load()
+                            undoStack.removeAll()
+                            redoStack.removeAll()
                         }
+                        Button("편집본 저장", action: save)
+                        Button("타브 다시 만들기") { confirmingRebuild = true }
                     }.fixedSize()
                     Button("프로젝트 저장", action: saveProject)
                     Button("PDF 저장", action: savePDF).buttonStyle(AppButton(primary: true))
@@ -56,12 +61,26 @@ struct RhythmTabView<Transport: View>: View {
                     Picker("박자표", selection: Binding(get: { score.beatsPerBar }, set: { value in
                         var copy = score
                         copy.beatsPerBar = value
-                        update(copy)
+                        commit(copy)
                     })) {
                         ForEach(2...7, id: \.self) { Text("\($0)/4").tag($0) }
                     }.labelsHidden().frame(width: 66)
                     Spacer()
-                    Button("재생 위치로") { seek(playhead); jumpRequest += 1 }.buttonStyle(AppButton())
+                    Button {
+                        guard let previous = undoStack.popLast() else { return }
+                        redoStack.append(score)
+                        update(previous)
+                    } label: { Image(systemName: "arrow.uturn.backward") }
+                    .disabled(undoStack.isEmpty)
+                    .help("실행 취소").accessibilityLabel("실행 취소")
+                    Button {
+                        guard let next = redoStack.popLast() else { return }
+                        undoStack.append(score)
+                        update(next)
+                    } label: { Image(systemName: "arrow.uturn.forward") }
+                    .disabled(redoStack.isEmpty)
+                    .help("다시 실행").accessibilityLabel("다시 실행")
+                    Button("재생 위치로") { jumpRequest += 1 }.buttonStyle(AppButton())
                 }
                 if editing { editor }
                 if score.notes.isEmpty {
@@ -96,6 +115,11 @@ struct RhythmTabView<Transport: View>: View {
         } message: {
             Text("현재 트랙에서 편집한 음표는 새 분석 결과로 바뀝니다.")
         }
+        .alert("이 BPM에서는 연속된 음표가 겹쳐요", isPresented: $crowdedTempo) {
+            Button("확인", role: .cancel) {}
+        } message: {
+            Text("기존 악보를 유지했습니다. 더 높은 BPM을 입력하거나 음표 간격을 조정해 주세요.")
+        }
         .onAppear { refresh() }
         .onChange(of: score) { _, _ in refresh() }
     }
@@ -106,6 +130,15 @@ struct RhythmTabView<Transport: View>: View {
     private func refresh() {
         tempoEntry = String(format: "%.1f", score.bpm)
         grouped = Dictionary(grouping: score.notes) { $0.tick / score.ticksPerBar }
+        if current == nil { selected = nil }
+    }
+
+    private func commit(_ copy: TabScore) {
+        guard copy != score else { return }
+        if undoStack.count == 24 { undoStack.removeFirst() }
+        undoStack.append(score)
+        redoStack.removeAll()
+        update(copy)
     }
 
     private func applyTempo() {
@@ -114,14 +147,24 @@ struct RhythmTabView<Transport: View>: View {
             return
         }
         var copy = score
-        copy.setTempo(tempo)
-        update(copy)
+        guard copy.setTempo(tempo) else {
+            tempoEntry = String(format: "%.1f", score.bpm)
+            crowdedTempo = true
+            return
+        }
+        tempoEntry = String(format: "%.1f", copy.bpm)
+        commit(copy)
     }
 
     private var editor: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Button("재생 위치에 음표 추가") {
+                let existing = score.notes.first { $0.tick == playTick }
+                Button(existing == nil ? "재생 위치에 음표 추가" : "재생 위치의 음표 선택") {
+                    if let existing {
+                        selected = existing.id
+                        return
+                    }
                     var frets = [Int?](repeating: nil, count: score.instrument.openNotes.count)
                     frets[0] = 0
                     let note = TabScoreNote(tick: playTick, length: 4, frets: frets)
@@ -129,17 +172,19 @@ struct RhythmTabView<Transport: View>: View {
                     copy.notes.append(note)
                     copy.sortNotes()
                     selected = note.id
-                    update(copy)
+                    commit(copy)
                 }
                 if let note = current {
                     Button("음표 삭제") {
                         var copy = score
                         copy.notes.removeAll { $0.id == note.id }
                         selected = nil
-                        update(copy)
+                        commit(copy)
                     }
-                    Button("◀ 16분 이동") { edit(note.id) { $0.tick = max(0, $0.tick - 1) } }
-                    Button("16분 이동 ▶") { edit(note.id) { $0.tick = min(16_000, $0.tick + 1) } }
+                    Button("◀ 16분 이동") { move(note, by: -1) }
+                        .disabled(note.tick == 0 || score.notes.contains { $0.tick == note.tick - 1 })
+                    Button("16분 이동 ▶") { move(note, by: 1) }
+                        .disabled(note.tick >= score.tick(at: score.duration) || score.notes.contains { $0.tick == note.tick + 1 })
                 }
                 Spacer()
                 Stepper("박자 싱크 \(Int((score.offset * 1_000).rounded()))ms", onIncrement: {
@@ -187,13 +232,19 @@ struct RhythmTabView<Transport: View>: View {
         guard let index = copy.notes.firstIndex(where: { $0.id == id }) else { return }
         action(&copy.notes[index])
         copy.sortNotes()
-        update(copy)
+        commit(copy)
+    }
+
+    private func move(_ note: TabScoreNote, by delta: Int) {
+        edit(note.id) { $0.tick += delta }
+        if !playing { seek(score.time(for: note.tick + delta) + 0.001) }
     }
 
     private func alignBeat(_ amount: Double) {
         var copy = score
         copy.offset = min(3, max(-3, copy.offset + amount))
-        update(copy)
+        copy.tempoDetected = false
+        commit(copy)
     }
 
     private func measure(_ bar: Int, systemStart: Bool) -> some View {
@@ -220,16 +271,19 @@ struct RhythmTabView<Transport: View>: View {
                     })
                 ForEach(notes) { note in
                     Button {
-                        selected = note.id
+                        // 예전 편집본에 같은 칸의 음표가 여러 개 있으면 다시 눌러 순환한다.
+                        let peers = notes.filter { $0.tick == note.tick }
+                        let index = peers.firstIndex { $0.id == selected } ?? -1
+                        selected = peers[(index + 1) % peers.count].id
                         editing = true
                         seek(score.time(for: note.tick) + 0.001)
                     } label: {
                         Rectangle().fill(.clear).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .frame(width: spacing, height: CGFloat(74 + 6 * count) * scale)
+                    .frame(width: spacing, height: CGFloat(94 + 6 * count) * scale)
                     .position(x: origin + (CGFloat(note.tick - first) + 0.5) * spacing,
-                              y: CGFloat(50 + 3 * count) * scale)
+                              y: CGFloat(60 + 3 * count) * scale)
                     .accessibilityLabel("마디 \(bar + 1), \(TabScore.rhythm(note.length)), 프렛 \(note.frets.compactMap { $0 }.map(String.init).joined(separator: ", "))")
                 }
             }

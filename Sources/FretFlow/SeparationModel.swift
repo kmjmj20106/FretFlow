@@ -41,13 +41,26 @@ final class SeparationModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         let stem: SeparationStem
         let url: URL
         let part: Int?
-        var title: String { part.map { "\(stem.title) \($0)" } ?? stem.title }
+        var title: String {
+            if stem == .guitar, let part { return part == 1 ? "기타 왼쪽" : "기타 오른쪽" }
+            return part.map { "\(stem.title) \($0)" } ?? stem.title
+        }
     }
 
     enum Work: Equatable {
         case opening, importing, installing, separating, transcribing, openingProject, savingProject
     }
     private struct Project: Codable {
+        struct Video: Codable {
+            struct Anchor: Codable {
+                let score: Double
+                let video: Double
+            }
+            let id: String
+            let offset: Double
+            let selected: Bool
+            let anchors: [Anchor]?
+        }
         var version = 1
         let title: String
         let duration: Double
@@ -58,7 +71,8 @@ final class SeparationModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         let playhead: Double
         let playOriginal: Bool
         let speed: Double
-        let mode: String
+        let mode: String?
+        let youtube: Video?
     }
 
     static let projectType = UTType(exportedAs: "com.fretflow.project", conformingTo: .archive)
@@ -109,6 +123,7 @@ final class SeparationModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var players = [AVAudioPlayer]()
     private var playerTimer: Timer?
     private var referenceBeat: TabBeat?
+    private var projectVideo: Project.Video?
     private var cancelProcess = false
 
     nonisolated private static let maximumSeconds = Double(TabTranscriber.maximumSeconds)
@@ -157,7 +172,8 @@ final class SeparationModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         guard panel.runModal() == .OK, let destination = panel.url, let staging = makeTemporaryDirectory() else { return }
         let project = Project(title: inputTitle ?? "FretFlow", duration: duration, tracks: tracks.map(\.id),
                               scores: scores, selectedTracks: selectedTracks, activeTab: activeTab,
-                              playhead: playhead, playOriginal: playOriginal, speed: speed, mode: mode.rawValue)
+                              playhead: playhead, playOriginal: playOriginal, speed: speed, mode: mode.rawValue,
+                              youtube: projectVideo)
         let manifest = staging.appendingPathComponent("manifest.json")
         do {
             try JSONEncoder().encode(project).write(to: manifest, options: .atomic)
@@ -257,7 +273,8 @@ final class SeparationModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         playOriginal = project.playOriginal
         playhead = min(seconds, max(0, project.playhead))
         speed = project.speed
-        mode = Mode(rawValue: project.mode) ?? .detailed
+        mode = project.mode.flatMap(Mode.init(rawValue:)) ?? .detailed
+        projectVideo = project.youtube
     }
 
     func select(_ url: URL) {
@@ -364,12 +381,13 @@ final class SeparationModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             if let runtime = self.studioRuntime, let studio = self.studioDirectory {
                 let base = self.mode == .fast ? "guitar" : "electric-guitar"
                 let source = destination.appendingPathComponent(base + ".wav")
-                if self.fm.fileExists(atPath: source.path) {
+                let firstPart = destination.appendingPathComponent(base + "-1.wav")
+                if self.fm.fileExists(atPath: source.path), !self.fm.fileExists(atPath: firstPart.path) {
                     self.pendingDirectory = destination
                     let secondToken = self.begin(.separating, message: "기타 스테레오 위치 확인 중")
                     let entry = studio.appendingPathComponent("dist/transcribe-local.mjs")
                     self.runWorker(executable: runtime, arguments: [entry.path, "--split", source.path,
-                        destination.appendingPathComponent(base + "-1.wav").path,
+                        firstPart.path,
                         destination.appendingPathComponent(base + "-2.wav").path], token: secondToken) { [weak self] _ in
                         self?.completeSeparation(in: destination)
                     }
@@ -400,6 +418,33 @@ final class SeparationModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         finish()
     }
 
+    func transcribeOriginal(as instrument: TabInstrument) {
+        guard work == nil, tracks.isEmpty, let input, let folder = makeTemporaryDirectory() else { return }
+        let stem: SeparationStem = instrument == .guitar ? .guitar : .bass
+        let target = folder.appendingPathComponent(stem.rawValue + ".wav")
+        pendingDirectory = folder
+        let token = begin(.transcribing, message: "원본에서 \(stem.title) 타브 준비 중")
+        // 별도 분리 없이도 프로젝트에 일반 악기 트랙과 동일한 형식으로 저장한다.
+        let arguments = ["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
+                         "-i", input.path, "-map", "0:a:0", "-map_metadata", "-1",
+                         "-t", String(TabTranscriber.maximumSeconds), "-ar", "44100", "-ac", "2",
+                         "-c:a", "pcm_s16le", target.path]
+        runWorker(executable: URL(fileURLWithPath: "/usr/bin/env"), arguments: arguments, token: token) { [weak self] error in
+            guard let self else { return }
+            self.pendingDirectory = nil
+            guard error == nil, let track = self.availableTracks(in: folder).first else {
+                try? self.fm.removeItem(at: folder)
+                self.fail("원본 음원을 준비할 수 없어요. 파일과 FFmpeg 설치를 확인하세요.")
+                return
+            }
+            self.outputDirectory = folder
+            self.tracks = [track]
+            self.selectedTracks = [track.id]
+            self.finish()
+            self.transcribe(track, originalIsStem: true)
+        }
+    }
+
     private func availableTracks(in folder: URL, includeCombined: Bool = false) -> [Track] {
         SeparationStem.allCases.flatMap { stem -> [Track] in
             let variants: [Int?]
@@ -422,12 +467,12 @@ final class SeparationModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
     }
 
-    func transcribe(_ track: Track, regenerate: Bool = false) {
+    func transcribe(_ track: Track, regenerate: Bool = false, originalIsStem: Bool = false) {
         guard work == nil, let instrument = track.stem.tabInstrument else { return }
         error = nil
         if !regenerate, scores[track.id] != nil { activeTab = track.id; return }
-        if instrument == .guitar, let runtime = studioRuntime, let studio = studioDirectory {
-            transcribeStereo(track, runtime: runtime, studio: studio)
+        if let runtime = studioRuntime, let studio = studioDirectory {
+            transcribeLocally(track, instrument: instrument, runtime: runtime, studio: studio, originalIsStem: originalIsStem)
             return
         }
         let token = begin(.transcribing, message: "\(track.title) 음표 분석 중")
@@ -490,16 +535,17 @@ final class SeparationModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         Bundle.main.resourceURL?.appendingPathComponent("Studio", isDirectory: true)
     }
 
-    private func transcribeStereo(_ track: Track, runtime: URL, studio: URL) {
+    private func transcribeLocally(_ track: Track, instrument: TabInstrument, runtime: URL, studio: URL, originalIsStem: Bool) {
         guard let folder = makeTemporaryDirectory() else { return }
         pendingDirectory = folder
         let output = folder.appendingPathComponent("score.json")
-        var arguments = [studio.appendingPathComponent("dist/transcribe-local.mjs").path,
-                         track.url.path, (input ?? track.url).path, output.path]
+        var arguments = [studio.appendingPathComponent("dist/transcribe-local.mjs").path]
+        if instrument == .bass { arguments.append("--bass") }
+        arguments += [track.url.path, originalIsStem ? track.url.path : (input ?? track.url).path, output.path]
         if let score = scores[track.id], !score.tempoDetected {
             arguments += [String(score.bpm), String(score.offset)]
         }
-        let token = begin(.transcribing, message: "기타 양쪽 채널 분석 중")
+        let token = begin(.transcribing, message: "\(track.title) 음표 분석 중")
         activeTab = nil
         runWorker(executable: runtime, arguments: arguments, token: token) { [weak self] error in
             guard let self else { return }
@@ -512,15 +558,16 @@ final class SeparationModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 return
             }
             do {
-                let score = try JSONDecoder().decode(TabScore.self, from: Data(contentsOf: output))
-                guard score.isValid(for: .guitar, audioDuration: self.duration ?? score.duration) else {
+                var score = try JSONDecoder().decode(TabScore.self, from: Data(contentsOf: output))
+                guard score.isValid(for: instrument, audioDuration: self.duration ?? score.duration) else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
+                if let prior = self.scores[track.id] { score.beatsPerBar = prior.beatsPerBar }
                 self.scores[track.id] = score
                 self.activeTab = track.id
                 self.finish()
             } catch {
-                self.fail("만든 기타 타브를 읽을 수 없어요.")
+                self.fail("만든 \(track.title) 타브를 읽을 수 없어요.")
             }
         }
     }
@@ -788,6 +835,7 @@ final class SeparationModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     private func discardImported() {
+        projectVideo = nil
         if let importedDirectory { try? fm.removeItem(at: importedDirectory) }
         importedDirectory = nil
     }

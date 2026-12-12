@@ -80,6 +80,8 @@ def read_project(source, destination):
             raise ValueError("프로젝트 정보가 없습니다.")
         data = archive.read(manifest)
         value = manifest_data(data)
+        if value.get("scoreOnly"):
+            raise ValueError("악보 전용 파일은 ‘로컬 악보 작업판’의 ‘프로젝트 열기’에서 선택하세요.")
         names = ["source.wav"] + [name + ".wav" for name in value["tracks"]]
         if set(entries) != set(names + ["manifest.json"]):
             raise ValueError("프로젝트의 음원 구성이 올바르지 않습니다.")

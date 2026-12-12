@@ -4,11 +4,13 @@ import { promisify } from "node:util";
 import * as ort from "./vendor/ort/ort.wasm.min.mjs";
 import { splitGuitar } from "./src/stereo-guitar.js";
 import { transcribeGuitar } from "./src/guitar-transcription.js";
+import { transcribe as transcribeBass } from "./src/transcribe.js";
 import { waveInfo } from "./src/wave.js";
 
 const emit = event => process.stdout.write(JSON.stringify(event)+"\n");
 const convert = promisify(execFile);
-const [stemPath, originalPath, outputPath, tempo, offset] = process.argv.slice(2);
+const bass = process.argv[2] === "--bass";
+const [stemPath, originalPath, outputPath, tempo, offset] = process.argv.slice(bass ? 3 : 2);
 
 async function transcribe() {
   const stem = new Blob([await readFile(stemPath)]);
@@ -37,11 +39,17 @@ async function transcribe() {
       } catch { original = stem; }
     }
   }
+  const settings=tempo&&offset!==undefined?{bpm:Number(tempo),offset:Number(offset),tempoDetected:false}:undefined;
+  if (bass) {
+    const result=await transcribeBass(stem,original,"bass",
+      progress=>emit({type:"progress",progress,message:"베이스 음표 분석 중"}),settings);
+    await writeFile(outputPath,JSON.stringify(result));
+    return;
+  }
   ort.env.wasm.numThreads = 1;
   ort.env.wasm.wasmPaths = new URL("./vendor/ort/",import.meta.url).href;
   const session = await ort.InferenceSession.create(await readFile(new URL("./models/basic-pitch.onnx",import.meta.url)));
   try {
-    const settings=tempo&&offset!==undefined?{bpm:Number(tempo),offset:Number(offset),tempoDetected:false}:undefined;
     const result=await transcribeGuitar(stem,original,ort,session,
       progress=>emit({type:"progress",progress,message:"기타 양쪽 채널 분석 중"}),settings);
     await writeFile(outputPath,JSON.stringify(result));

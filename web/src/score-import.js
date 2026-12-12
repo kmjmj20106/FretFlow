@@ -8,6 +8,61 @@ const guitarTracks=["guitar","electric-guitar-1","electric-guitar-2","electric-g
 const lengths=[1,2,3,4,6,8,12,16];
 const unrecognized=()=>Error("기타 또는 베이스 악보를 읽을 수 없어요. MusicXML이나 Guitar Pro 파일을 확인하세요.");
 
+function hasFingering(note, opens) {
+  return Number.isInteger(note.string) && note.string>=1 && note.string<=opens.length
+    && Number.isInteger(note.fret) && note.fret>=0 && note.fret<=24;
+}
+
+function readStaff(staff, bars, opens) {
+  const groups=new Map();
+  for (const [index,bar] of staff.bars.entries()) {
+    if (!bars[index]) continue;
+    for (const voice of bar.voices) for (const beat of voice.beats) {
+      if (beat.isRest || !beat.notes.length) continue;
+      const tick=Math.max(0,Math.round((bars[index].start+beat.displayStart)/tickSize));
+      if (!groups.has(tick)) groups.set(tick,[]);
+      groups.get(tick).push(...beat.notes);
+    }
+  }
+  const notes=[], origins=new Map();
+  for (const [tick,group] of [...groups].sort(([a],[b])=>a-b)) {
+    // 여러 성부가 함께 시작하면 지정된 줄부터 배치하고 한 타브 화음으로 합친다.
+    group.sort((a,b)=>Number(hasFingering(b,opens))-Number(hasFingering(a,opens)) || a.realValue-b.realValue);
+    const frets=opens.map(()=>null);
+    const event={id:crypto.randomUUID(),tick,length:1,frets,slide:false,palmMute:false,deadStrings:[]};
+    for (const note of group) {
+      const duration=note.beat.displayDuration/tickSize;
+      const length=lengths.reduce((a,b)=>Math.abs(a-duration)<=Math.abs(b-duration)?a:b);
+      const origin=origins.get(note.tieOrigin);
+      if (origin && lengths.includes(tick+length-origin.tick)) {
+        origin.length=Math.max(origin.length,tick+length-origin.tick);
+        origins.set(note,origin);
+        continue;
+      }
+      let string=note.string-1, fret=note.fret;
+      if (hasFingering(note,opens) && frets[string]===fret) {
+        origins.set(note,event);
+        event.length=Math.max(event.length,length);
+        continue;
+      }
+      if (!hasFingering(note,opens) || frets[string]!==null) {
+        const playable=opens.map((open,i)=>({i,fret:note.realValue-open})).filter(item=>
+          frets[item.i]===null&&item.fret>=0&&item.fret<=24).sort((a,b)=>a.fret-b.fret);
+        if (!playable.length) continue;
+        ({i:string,fret}=playable[0]);
+      }
+      frets[string]=fret;
+      if (note.isDead) event.deadStrings.push(string);
+      event.length=Math.max(event.length,length);
+      event.palmMute ||= Boolean(note.beat.isPalmMute || note.isPalmMute);
+      event.slide ||= note.slideInType!==0 || Boolean(note.slideOrigin);
+      origins.set(note,event);
+    }
+    if (frets.some(value=>value!==null)) notes.push(event);
+  }
+  return notes;
+}
+
 export async function importNotation(file) {
   if (file.size>12*1024*1024) throw Error("12MB 이하의 악보를 선택하세요.");
   let document;
@@ -51,29 +106,7 @@ export async function importNotation(file) {
     if (!id) continue;
     const opens=staff.tuning.length ? [...staff.tuning].reverse().map(midi=>midi+staff.capo) : instrument==="bass"?bass:guitar;
     if (opens.length!==(instrument==="bass"?4:6)) continue;
-    const notes=[];
-    for (const [index,bar] of staff.bars.entries()) for (const voice of bar.voices) for (const beat of voice.beats) {
-      if (beat.isRest||!beat.notes.length||!bars[index]) continue;
-      const frets=opens.map(()=>null), dead=[];
-      let slide=false, palmMute=beat.isPalmMute;
-      for (const note of beat.notes) {
-        let string=note.string-1, fret=note.fret;
-        if (string<0||string>=opens.length||!Number.isInteger(fret)||fret<0||fret>24) {
-          const playable=opens.map((open,i)=>({i,fret:note.realValue-open})).filter(item=>
-            frets[item.i]===null&&item.fret>=0&&item.fret<=24).sort((a,b)=>a.fret-b.fret);
-          if (!playable.length) continue;
-          ({i:string,fret}=playable[0]);
-        }
-        frets[string]=fret;
-        if (note.isDead) dead.push(string);
-        palmMute ||= note.isPalmMute;
-        slide ||= note.slideInType!==0||Boolean(note.slideOrigin);
-      }
-      if (!frets.some(value=>value!==null)) continue;
-      const tick=Math.max(0,Math.round((bars[index].start+beat.displayStart)/tickSize));
-      const length=lengths.reduce((a,b)=>Math.abs(a-beat.playbackDuration/tickSize)<=Math.abs(b-beat.playbackDuration/tickSize)?a:b);
-      notes.push({id:crypto.randomUUID(),tick,length,frets,slide,palmMute,deadStrings:[...new Set(dead)]});
-    }
+    const notes=readStaff(staff,bars,opens);
     if (notes.length) score[id]={...base,instrument,duration,tuning:opens,trackName:track.name?.slice(0,80),notes};
   }
   const tracks=Object.keys(score);

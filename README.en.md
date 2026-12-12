@@ -10,8 +10,10 @@ Use the practice studio to identify chords, find playable fingerings, and try th
 
 ## Using the web app
 
+The studio opens with a 30-second demo, **Midnight Drive**. Click the headphones to solo a track and click again to restore the previous selection. Choose fewer measures per line under **한 줄 (Measures per line)** to enlarge the notation and fret numbers.
+
 1. [Open FretFlow](https://fretflow-web.vercel.app) and select an audio file up to eight minutes long. Support for WAV, MP3, M4A and FLAC depends on the browser.
-2. Click **분리 시작 (Separate)**. The web model estimates guitar, bass, vocals, drums and piano. **선택 WAV 저장 (Save Selected WAV)** downloads the checked tracks. The web separator estimates one guitar stem and can split it when it detects strongly distinct left and right positions. The first run downloads a 136 MB model.
+2. For a solo recording or a stem, click **기타 타브 만들기 (Guitar Tab)** or **베이스 타브 만들기 (Bass Tab)** to transcribe it directly. For a full mix, click **분리 시작 (Separate)**. The web model estimates guitar, bass, vocals, drums and piano. **선택 WAV 저장 (Save Selected WAV)** downloads the checked tracks. The web separator estimates one guitar stem and can split it when it detects strongly distinct left and right positions. The first run downloads a 136 MB model.
 3. Click **타브 만들기 (Create Tab)** on a guitar or bass track. Automatic guitar transcription supports simultaneous notes. Edit notes, frets and tempo, and follow the score as the source or selected tracks play. Guitar transcription automatically analyzes both channels. Use **타브 다시 만들기 (Regenerate Tab)** to rebuild an existing score. **P.M.** marks probable palm muting and can be edited.
 4. Click **PDF 저장 (Save PDF)** and select **Save as PDF** in the print dialog. **프로젝트 저장 (Save Project)** downloads a `.fretflow` file with the source audio, stems, edits and playback position. Reopen it with **프로젝트 열기 (Open Project)**.
 
@@ -21,7 +23,7 @@ The web app uses the official YouTube player. Separation and transcription run o
 
 Use **악보 열기 (Open Score)** to import editable Guitar Pro or MusicXML for guitar and bass. Use expanded repeats and a constant time signature. PDF scores are displayed as original pages. After opening a YouTube video, align a measure or PDF page to the video’s current time. Projects retain these synchronization points.
 
-In the macOS app, **로컬 악보 작업판 (Local Score Studio)** starts the same editor on your Mac. The native separation interface uses the updated guitar transcription engine too.
+In the macOS app, **로컬 악보 작업판 (Local Score Studio)** starts the same editor on your Mac. The native app uses the same guitar and bass transcription engines. With FFmpeg installed, use **원본으로 기타 타브 만들기** or **원본으로 베이스 타브 만들기** to transcribe a solo recording directly.
 
 To run the web app from source with Node.js 22 or later, run the following and open [the local app](http://localhost:4178).
 

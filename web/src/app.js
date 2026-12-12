@@ -1,3 +1,7 @@
+import { groupMeasures, lengths, rescaleNotes } from "./notation.js";
+import { createDemo } from "./demo.js";
+import { showWave } from "./waveform.js";
+import { setupIcons, playIcon, trackIcon, downloadIcon, soloIcon, checkIcon, scoreIcon, musicIcon } from "./controls.js";
 import { newProject, openProject, saveProject, saveTracks } from "./project.js";
 import { MAX_SECONDS, RATE } from "./wave.js";
 import { openPDF, paintPDF } from "./pdf-score.js";
@@ -11,11 +15,14 @@ const $ = id => document.getElementById(id);
 const labels = {bass:"베이스",guitar:"기타","guitar-1":"기타 왼쪽","guitar-2":"기타 오른쪽", "electric-guitar":"일렉기타", "acoustic-guitar":"통기타", keys:"피아노", vocals:"보컬", drums:"드럼"};
 const fretted = id => id === "bass" || id.includes("guitar");
 const name = id => labels[id] || id.replace("electric-guitar-", "일렉기타 ");
-const lengths = [1,2,3,4,6,8,12,16];
 const rhythms = ["16분","8분","점8분","4분","점4분","2분","점2분","온음"];
 const names = {bass:["E","A","D","G"],guitar:["E","A","D","G","B","e"]};
 const tuning = {bass:[28,33,38,43],guitar:[40,45,50,55,59,64]};
 let project = null, busy = false, selected = null;
+let demoProject;
+let visibleCursor;
+let solo = null;
+let timelineDuration = -1;
 let files = new Map(), urls = new Map(), worker, job, nextJob = 0, operation;
 let players = [], playhead = 0, moving = false, clockFrame = 0, lastSystem = -1;
 let selectedString = 0;
@@ -96,10 +103,14 @@ function swapProject(manifest, audioFiles, document = null) {
     for(const url of urls.values())URL.revokeObjectURL(url);
     files=audioFiles;
     urls=new Map([...files].map(([id,file])=>[id,URL.createObjectURL(file)]));
+    if(manifest!==demoProject) demoProject=null;
     project=manifest;
+    solo=null;
+    $("sheet").scrollTop=0;
     playhead=project.playhead;
     selected=null;
     render();
+    if (projectScore()) sync(true);
 }
 
 async function request(op, data) {
@@ -114,6 +125,7 @@ async function request(op, data) {
             const {left,right}=await decode(data);
             const duration=left.length/RATE;
             const wav=await audioTask("wave",{left,right},[left.buffer,right.buffer]);
+            if (video) video.anchors=[];
             swapProject(newProject(data.name.replace(/\.[^.]+$/,""),duration),new Map([["source",wav]]));
             if (video?.player) video.player.seekTo(Math.max(0, video.offset), true);
         } else if(op==="score") {
@@ -149,12 +161,29 @@ async function request(op, data) {
                 playOriginal:false},new Map([["source",source],...Object.entries(output)]));
         } else if(op==="transcribe") {
             const id=data.id;
-            const score=await audioTask("transcribe",{wave:files.get(id),original:files.get("source"),
+            const source=files.get("source");
+            const score=await audioTask("transcribe",{wave:data.direct?source:files.get(id),original:source,
                 instrument:id==="bass"?"bass":"guitar",settings:data.settings});
+            if (!score.notes.length) throw Error("연주음을 찾지 못했어요. 악기와 트랙을 확인해 주세요.");
+            if (data.direct) {
+                project.tracks=[id];
+                project.selectedTracks=[id];
+                project.playOriginal=false;
+                files.set(id,source);
+                urls.set(id,link("source"));
+            }
+            const old=project.scores[id];
+            if (old) {
+                score.beatsPerBar=old.beatsPerBar;
+                recordEdit(old);
+                if (old.trackName) score.trackName=old.trackName;
+                undoHistory.set(score,undoHistory.get(old));
+            }
             project.scores[id]=score;
             project.activeTab=id;
             selected=null;
             render();
+            sync(true);
         } else if(op==="save") {
             const youtube = video ? {id:video.id, offset:video.offset, selected:video.selected, anchors:video.anchors} : null;
             const blob=await saveProject({...project,playhead,youtube},files,n=>progress("프로젝트 저장 중",n));
@@ -182,8 +211,15 @@ function buttons() {
     $("save").disabled = busy || !project;
     $("export-tracks").disabled = busy || !project?.selectedTracks.length;
     $("regenerate").disabled = busy;
+    $("measure-limit").disabled = busy;
     $("tempo").disabled = busy||Boolean(project?.scoreOnly);
-    $("export-tracks").hidden = !project?.tracks.length;
+    $("export-tracks").hidden = !project?.tracks.length || Boolean(project.scoreOnly);
+    $("separate").hidden = !files.has("source") || project===demoProject;
+    $("direct-tab").hidden = !files.has("source") || project.tracks.length>0;
+    $("score-controls").inert = busy;
+    $("sheet").inert = busy && (operation==="transcribe" || operation==="separate");
+    $("direct-tab").inert = busy;
+    $("tracks").inert = busy;
     $("cancel").hidden = !(job && (operation==="separate" || operation==="transcribe"));
     $("tracks").querySelectorAll("button").forEach(button=>button.disabled=busy);
     $("separate").disabled = busy || !files.has("source");
@@ -195,15 +231,21 @@ function buttons() {
         : !files.has("source") || (kind === "tracks" && !project.selectedTracks.length));
     $("seek").disabled = busy || !duration();
     $("speed").disabled = busy || !duration();
+    $("rewind").disabled = busy || !duration();
     $("source").disabled = busy || !files.has("source") || (!project.tracks.length && !video);
-    $("set-anchor").disabled = !video?.player;
+    $("set-anchor").disabled = busy || !video?.player;
 }
 function render() {
     updateTransport();
+    const demo=Boolean(project && project===demoProject);
+    $("demo-tag").hidden=!demo;
+    $("cover").classList.toggle("album",demo);
+    $("cover").replaceChildren(...(demo?[]:[musicIcon()]));
+    showWave($("waveform"),files.get("source"));
     $("project-title").textContent = project?.title || "음원 분리와 타브";
     $("project-info").textContent = project?.pdfPages ? "PDF 악보 · "+project.pdfPages+"쪽"
         : project?.scoreOnly ? "가져온 타브 · "+project.tracks.length+"파트"
-        : project ? format(project.duration) + " · " + (project.tracks.length
+        : demo ? "기타 · 베이스 · 드럼" : project ? format(project.duration) + " · " + (project.tracks.length
             ? "분리 트랙 " + project.tracks.length + "개" : "원본 음원") : "최대 8분 · 음원은 이 기기에서 처리";
     const tracks = $("tracks");
     tracks.replaceChildren();
@@ -212,53 +254,114 @@ function render() {
     $("tracks-empty").textContent = project?.pdfPages?"영상과 동기화할 PDF 악보가 열렸어요.":"음원 분리를 시작하면 악기별 트랙이 여기에 표시돼요.";
     $("track-count").hidden = trackCount === 0;
     $("track-count").textContent = String(trackCount);
-    for (const id of project?.tracks ?? []) {
-        const row = document.createElement("div");
-        row.className = "track";
-        const label = document.createElement(project.scoreOnly?"strong":"label");
-        if (!project.scoreOnly) {
-            const check = document.createElement("input");
-            check.type = "checkbox"; check.checked = project.selectedTracks.includes(id); check.dataset.trackCheckbox=id;
-            check.onchange = () => {
-                const wasPlaying = moving;
-                if (sourceKind() === "tracks") pause();
-                project.selectedTracks = project.selectedTracks.filter(value => value !== id);
-                if (check.checked) {
-                    const base=id.replace(/-\d+$/,"");
-                    if (id===base && base.includes("guitar")) {
-                        project.selectedTracks=project.selectedTracks.filter(value=>!value.startsWith(id+"-"));
-                    } else if (id!==base) project.selectedTracks=project.selectedTracks.filter(value=>value!==base);
-                    project.selectedTracks.push(id);
-                    for(const row of tracks.querySelectorAll("[data-track-checkbox]")) {
-                        row.checked=project.selectedTracks.includes(row.dataset.trackCheckbox);
-                    }
-                }
-                buttons();
-                if (wasPlaying && sourceKind() === "tracks") play();
-            };
-            label.append(check);
-        }
-        const labelName=id==="guitar"&&project.tracks.includes("guitar-1")?"기타 전체":name(id);
-        label.append(" " + (project.scores[id]?.trackName || labelName));
-        row.append(label);
-        if (fretted(id)) {
-            const tab = document.createElement("button");
-            tab.textContent = project.scores[id] ? "타브 열기" : "타브 만들기";
-            tab.dataset.track = id;
-            tab.onclick = () => {
-                if (!project.scores[id]) request("transcribe",{id});
-                else { project.activeTab = id; selected = null; renderScore(); }
-            };
-            row.append(tab);
-        }
-        if (files.has(id)) {
-            const wav = document.createElement("a");
-            wav.href = link(id); wav.download = fileName(project.title, "-" + id + ".wav"); wav.textContent = "WAV";
-            row.append(wav);
-        }
-        tracks.append(row);
-    }
+    for (const id of project?.tracks ?? []) tracks.append(trackRow(id));
     renderScore();
+}
+
+function trackSelection(id, checked) {
+    const wasPlaying=moving;
+    pause();
+    solo=null;
+    if (video) video.selected=false;
+    project.playOriginal=false;
+    const base=id.replace(/-\d+$/,"");
+    project.selectedTracks=project.selectedTracks.filter(value=>{
+        if (value===id) return false;
+        if (!checked || !base.includes("guitar")) return true;
+        return id===base ? !value.startsWith(id+"-") : value!==base;
+    });
+    if (checked) project.selectedTracks.push(id);
+    refreshTracks(wasPlaying);
+}
+
+function refreshTracks(resume) {
+    for(const input of $("tracks").querySelectorAll("[data-track-checkbox]")) {
+        input.checked=project.selectedTracks.includes(input.dataset.trackCheckbox);
+    }
+    for(const button of $("tracks").querySelectorAll("[data-solo]")) {
+        button.setAttribute("aria-pressed",String(solo?.id===button.dataset.solo));
+    }
+    updateTransport();
+    buttons();
+    if(resume && project.selectedTracks.length) play();
+}
+
+function soloTrack(id) {
+    const resume=moving;
+    pause();
+    if(video) video.selected=false;
+    project.playOriginal=false;
+    if (solo?.id===id) {
+        project.selectedTracks=solo.previous;
+        solo=null;
+    } else {
+        solo={id,previous:solo?.previous??project.selectedTracks};
+        project.selectedTracks=[id];
+    }
+    refreshTracks(resume);
+}
+
+function trackRow(id) {
+    const row=document.createElement("div");
+    row.className="track";
+    const colors={bass:"#41ceba",drums:"#f6c05d",keys:"#90df82",vocals:"#fa809a"};
+    const color=colors[id]??(id.endsWith("-2")||id==="acoustic-guitar"?"#6eb4ff":"#ff8050");
+    row.style.setProperty("--track",color);
+    const labelName=project.scores[id]?.trackName ||
+        (project.tracks.includes(id+"-1") ? name(id)+" 전체" : name(id));
+    const glyph=document.createElement("span");
+    glyph.className="instrument";
+    glyph.append(trackIcon(id));
+    row.append(glyph);
+    const label=document.createElement(project.scoreOnly?"strong":"label");
+    label.className="track-name";
+    if(!project.scoreOnly) {
+        const input=document.createElement("input");
+        input.type="checkbox";
+        input.dataset.trackCheckbox=id;
+        input.checked=project.selectedTracks.includes(id);
+        input.onchange=()=>trackSelection(id,input.checked);
+        label.append(input,checkIcon());
+    }
+    label.append(labelName);
+    row.append(label);
+    if(files.has(id)) {
+        const listen=document.createElement("button");
+        listen.className="icon-only solo";
+        listen.dataset.solo=id;
+        listen.title=labelName+"만 듣기";
+        listen.setAttribute("aria-label",listen.title);
+        listen.setAttribute("aria-pressed",String(solo?.id===id));
+        listen.append(soloIcon());
+        listen.onclick=()=>soloTrack(id);
+        const wav=document.createElement("a");
+        wav.href=link(id);
+        wav.title=labelName+" WAV 저장";
+        wav.setAttribute("aria-label",wav.title);
+        wav.download=fileName(project.title,"-"+id+".wav");
+        wav.append(downloadIcon());
+        const mini=document.createElement("canvas");
+        mini.setAttribute("aria-hidden","true");
+        row.append(listen,wav,mini);
+        showWave(mini,files.get(id),color);
+    }
+    if (fretted(id)) {
+        const tab=document.createElement("button");
+        tab.className="open-tab";
+        tab.append(scoreIcon(),project.scores[id]?"타브 열기":"타브 만들기");
+        tab.dataset.track=id;
+        tab.onclick=()=>{
+            if (!project.scores[id]) request("transcribe",{id});
+            else {
+                project.activeTab=id;
+                selected=null;
+                renderScore();
+                sync(true);
+            }
+        };
+        row.append(tab);
+    }
+    return row;
 }
 
 function sourceKind() {
@@ -285,6 +388,19 @@ function updateTransport() {
     updateAnchorControls();
     $("speed").value = String(sourceKind() === "youtube" ? video?.speed ?? 1 : project?.speed ?? 1);
     $("seek").max = duration() || 1;
+    const seconds=duration();
+    if(timelineDuration!==seconds) {
+        timelineDuration=seconds;
+        const ruler=$("time-ruler");
+        ruler.replaceChildren();
+        if(seconds>0) {
+            for(let i=0;i<=6;i++) {
+                const label=document.createElement("span");
+                label.textContent=format(seconds*i/6);
+                ruler.append(label);
+            }
+        }
+    }
     sync();
 }
 function format(t) { const n = Math.floor(t); return Math.floor(n/60) + ":" + String(n%60).padStart(2,"0"); }
@@ -292,7 +408,7 @@ function tick() { const score = projectScore(); return score ? scoreTick(score,p
 
 function setPlaying(value) {
     moving = value;
-    $("play").textContent = value ? "일시정지" : "재생";
+    playIcon(value);
 }
 
 function pause(stopVideo = true) {
@@ -493,7 +609,7 @@ function svg(tag, attrs={}, content="") {
 }
 const measureEnd = 207;
 const measureStart = leading => leading ? 32 : 7;
-const measuresPerSystem = score => Math.min(printing ? 4 : screenMeasures, score.beatsPerBar > 4 ? 3 : 4);
+const measuresPerSystem = score => Math.min(printing ? 4 : Math.min(screenMeasures,Number($("measure-limit").value)), score.beatsPerBar > 4 ? 3 : 4);
 
 function staffIndex(score, string, fret) {
     const instrument=score.instrument;
@@ -507,10 +623,13 @@ function measure(score, bar, notes, first, top) {
     const view = svg("svg",{viewBox:`0 ${top} 214 ${138-top}`,"data-bar":bar});
     const start = measureStart(first), ticks = score.beatsPerBar*4;
     const step = (measureEnd-start)/ticks, pos = t=>start+(t+.5)*step;
-    const line = (x1,y1,x2,y2,color="#2b2b2b",stroke=".9") =>
+    const line = (x1,y1,x2,y2,color="var(--staff)",stroke=".65") =>
         view.append(svg("line",{x1,y1,x2,y2,stroke:color,"stroke-width":stroke}));
-    const text = (x,y,content,size=10) =>
-        view.append(svg("text",{x,y,"font-size":size,"text-anchor":"middle","font-family":"Georgia, serif"},content));
+    const text = (x,y,content,size=10) => {
+        const musical=content.codePointAt(0)>=0x1d100;
+        const font=musical?"Noto Music, serif":"Georgia, Noto Music, serif";
+        view.append(svg("text",{x,y,"font-size":size,"text-anchor":"middle","font-family":font},content));
+    };
     const strings = names[score.instrument], bottom = 93+(strings.length-1)*7;
     const cursor = svg("rect",{class:"cursor",x:start,y:top+5,width:2,height:bottom-top+3,visibility:"hidden"});
     view.append(cursor);
@@ -519,19 +638,20 @@ function measure(score, bar, notes, first, top) {
     line(213,27,213,51); line(213,93,213,bottom);
     if(first) {
         line(0,27,0,bottom);
-        text(8,17,String(bar+1),9);
-        text(11,49,score.instrument==="bass"?"𝄢":"𝄞",27);
+        text(8,top+13,String(bar+1),9);
+        text(11,49,score.instrument==="bass"?"𝄢":"𝄞",24);
         if(bar===0) { text(23,37,String(score.meter?.beats??score.beatsPerBar),12); text(23,48,String(score.meter?.unit??4),12); }
-        view.append(svg("rect",{x:4,y:88,width:10,height:24,fill:"white"}));
+        view.append(svg("rect",{x:4,y:88,width:10,height:24,fill:"var(--paper)"}));
         ["T","A","B"].forEach((letter,index)=>text(9,95+index*7,letter,8));
     }
     const stems=[];
-    let previous = [], previousMuted=false;
+    const alterations=new Map();
+    let previous = [], previousMuted=false, previousChord=null;
     for(const note of notes) {
         const local=note.tick%ticks, x=pos(local);
         const target = svg("g",{role:"button",tabindex:"0","aria-label":"마디 "+(bar+1)+" 음표",
                                 class:note.id===selected?"selected":""});
-        target.append(svg("rect",{x:x-step*.45,y:top,width:step*.9,height:bottom-top+10,fill:"transparent"}));
+        target.append(svg("rect",{class:"hit",x:x-step*.45,y:top,width:step*.9,height:bottom-top+10,fill:"transparent"}));
         const pick = (event) => {
             selected = note.id;
             selectedString = Math.max(0,note.frets.findIndex(f=>f!==null));
@@ -539,11 +659,15 @@ function measure(score, bar, notes, first, top) {
                 const box=view.getBoundingClientRect(), y=top+(event.clientY-box.top)*(138-top)/box.height;
                 if (y>=89 && y<=bottom+4) selectedString=Math.max(0,Math.min(strings.length-1,strings.length-1-Math.round((y-93)/7)));
             }
-            seek(scoreSeconds(score,note.tick)); renderScore();
+            view.closest(".sheet").querySelector(".selected")?.classList.remove("selected");
+            target.classList.add("selected");
+            updateEditor();
+            seek(scoreSeconds(score,note.tick));
         };
         target.addEventListener("click",pick);
         target.addEventListener("keydown",ev=>{if(ev.key==="Enter"||ev.key===" "){ev.preventDefault();pick(ev);}});
-        if(note.chord) text(x,13,note.chord,10);
+        if (note.chord && note.chord!==previousChord) text(x,top+13,note.chord,9);
+        previousChord=note.chord;
         if(note.palmMute&&!previousMuted) text(x,86,"P.M.",7);
         previousMuted=Boolean(note.palmMute);
         const ys = [];
@@ -554,19 +678,30 @@ function measure(score, bar, notes, first, top) {
             const staff=staffIndex(score,string,fret);
             const y=51-staff*3;
             ys.push(y);
-            if(note.slide&&previous[string]) line(previous[string].x+4,row+3,x-4,row-3,"#171717","1.1");
+            if (note.continued || note.tied) {
+                const from=note.continued?Math.max(start-1,x-10):x+2;
+                const to=note.tied?Math.min(212,x+step*note.length-2):x-2;
+                target.append(svg("path",{d:"M "+from+" "+(y+3)+" Q "+((from+to)/2)+" "+(y+8)+" "+to+" "+(y+3),
+                    fill:"none",stroke:"currentColor","stroke-width":.85}));
+            }
+            if(note.slide && previous[string] && fret!==previous[string].fret) {
+                const slope=fret>previous[string].fret?2.5:-2.5;
+                line(previous[string].x+4,row+slope,x-4,row-slope,"currentColor","1.1");
+            }
             previous[string]={x,fret};
-            target.append(svg("rect",{x:x-5,y:row-4,width:10,height:8,fill:"white"}));
-            target.append(svg("text",{x,y:row+2.7,"font-size":9.2,"text-anchor":"middle"},note.deadStrings?.includes(string)?"x":String(fret)));
+            target.append(svg("rect",{x:x-5,y:row-4,width:10,height:8,fill:"var(--paper)"}));
+            target.append(svg("text",{x,y:row+2.7,"font-size":fret>=10?8:9.2,"font-weight":"600","text-anchor":"middle"},note.deadStrings?.includes(string)?"x":String(fret)));
             for(let i=-2;i>=staff;i-=2) line(x-4,51-i*3,x+4,51-i*3);
             for(let i=10;i<=staff;i+=2) line(x-4,51-i*3,x+4,51-i*3);
-            if([1,3,6,8,10].includes(pc)) text(x-6,y+2.5,"♯",8);
-            target.append(svg("ellipse",{cx:x,cy:y,rx:3,ry:2,fill:note.length>=8?"white":"black",stroke:"black"}));
+            const sharp=[1,3,6,8,10].includes(pc);
+            if (sharp!==(alterations.get(staff)??false)) text(x-6,y+2.5,sharp?"♯":"♮",9);
+            alterations.set(staff,sharp);
+            target.append(svg("ellipse",{cx:x,cy:y,rx:3,ry:2,fill:note.length>=8?"var(--paper)":"currentColor",stroke:"currentColor"}));
             if ([3,6,12].includes(note.length)) target.append(svg("circle",{cx:x+5,cy:y-1,r:1}));
         });
         if(ys.length&&note.length<16) {
             const low=Math.max(...ys), high=Math.min(...ys);
-            stems.push({x:x+2,low,high:high-11,tick:local,length:note.length});
+            stems.push({x,low,high,tick:local,length:note.length});
         }
         view.append(target);
     }
@@ -577,23 +712,30 @@ function measure(score, bar, notes, first, top) {
             && Math.floor(first.tick/4)===Math.floor(stems[end].tick/4)
             && stems[end-1].tick+stems[end-1].length===stems[end].tick) end++;
         const group=stems.slice(i,end);
-        const beam=Math.min(...group.map(stem=>stem.high));
-        for(const stem of group) line(stem.x,stem.low,stem.x,beam);
+        const down=group.reduce((sum,n)=>sum+n.low+n.high,0)/group.length<78;
+        const direction=down?-1:1;
+        const beam=down?Math.max(...group.map(n=>n.low))+13:Math.min(...group.map(n=>n.high))-13;
+        const xAt=stem=>stem.x+direction*2.7;
+        for(const stem of group) line(xAt(stem),down?stem.high:stem.low,xAt(stem),beam,"currentColor",".85");
         if(group.length>1) {
-            line(first.x,beam,group.at(-1).x,beam,"black","2");
+            line(xAt(first),beam,xAt(group.at(-1)),beam,"currentColor","2.2");
             group.forEach((stem,index)=>{
                 if(stem.length!==1) return;
                 const next=group[index+1], previous=group[index-1];
-                if(next?.length===1) line(stem.x,beam+3,next.x,beam+3,"black","1.4");
-                else if(previous?.length!==1) line(stem.x,beam+3,stem.x+(next?4:-4),beam+3,"black","1.4");
+                const second=beam+3.5*direction;
+                if(next?.length===1) line(xAt(stem),second,xAt(next),second,"currentColor","1.5");
+                else if(previous?.length!==1) line(xAt(stem),second,xAt(stem)+(next?4:-4),second,"currentColor","1.5");
             });
         } else if(first.length<=3) {
-            line(first.x,beam,first.x+4,beam+4,"black","1.5");
-            if(first.length===1) line(first.x,beam+3,first.x+4,beam+7,"black","1.4");
+            const x=xAt(first);
+            for(let flag=0;flag<(first.length===1?2:1);flag++) {
+                const y=beam+flag*direction*3.5;
+                view.append(svg("path",{d:"M "+x+" "+y+" q 5 "+(3*direction)+" 3 "+(7*direction)+" q 0 "+(-3*direction)+" -3 "+(-4*direction)}));
+            }
         }
         i=end;
     }
-    if(!notes.length) line(102,36,111,36,"black","3");
+    if(!notes.length) line(102,36,111,36,"currentColor","3");
     else {
         const occupied=Array(ticks).fill(false);
         for (const note of notes) for(let i=note.tick%ticks;i<Math.min(ticks,note.tick%ticks+note.length);i++) occupied[i]=true;
@@ -601,8 +743,8 @@ function measure(score, bar, notes, first, top) {
             if(occupied[from]) { from++; continue; }
             const rest=[8,4,2,1].find(length=>from%length===0&&from+length<=ticks&&occupied.slice(from,from+length).every(value=>!value));
             const x=pos(from);
-            if(rest===8) line(x-3,39,x+3,39,"black","2.5");
-            else text(x,45,{4:"𝄽",2:"𝄾",1:"𝄿"}[rest],12);
+            if(rest===8) line(x-3,39,x+3,39,"currentColor","2.5");
+            else text(x,45,{4:"𝄽",2:"𝄾",1:"𝄿"}[rest],18);
             from+=rest;
         }
     }
@@ -617,8 +759,11 @@ function renderScore() {
     const sheet=$("sheet"), score=projectScore();
     const previousScroll=sheet.scrollTop;
     $("score-controls").hidden=!score;
-    const guitar = score?.instrument === "guitar";
-    $("regenerate").hidden = !guitar || Boolean(project?.scoreOnly);
+    $("bar-fit").hidden=!score;
+    $("regenerate").hidden = !score || Boolean(project?.scoreOnly);
+    $("score-part").textContent=score?(score.trackName||name(project.activeTab))+"  ·  "+(score.meter?score.meter.beats+"/"+score.meter.unit:score.beatsPerBar+"/4"):"";
+    $("sheet").hidden=files.has("source") && !project.tracks.length;
+    visibleCursor=null;
     $("pdf-controls").hidden=!project?.pdfPages;
     sheet.replaceChildren();
     updateAnchorControls();
@@ -646,15 +791,9 @@ function renderScore() {
     $("tempo").value=score.bpm;
     $("offset").value=score.offset.toFixed(3);
     const ticks=score.beatsPerBar*4, perSystem=measuresPerSystem(score);
-    const groups=new Map();
-    let end=scoreTick(score,score.duration-.0001)+1;
     score.notes.sort((a,b)=>a.tick-b.tick);
-    for(const note of score.notes){
-        const index=Math.floor(note.tick/ticks);
-        if(!groups.has(index))groups.set(index,[]);
-        groups.get(index).push(note);
-        end=Math.max(end,note.tick+note.length);
-    }
+    const groups=groupMeasures(score.notes,ticks);
+    const end=score.notes.reduce((last,n)=>Math.max(last,n.tick+n.length),scoreTick(score,score.duration-.0001)+1);
     const bars=Math.max(1,Math.ceil(end/ticks));
     for(let bar=0;bar<bars;bar+=perSystem) {
         const system=document.createElement("div"); system.className="system";
@@ -662,7 +801,7 @@ function renderScore() {
         for (let index=bar; index<Math.min(bars,bar+perSystem); index++) {
             for (const note of groups.get(index) ?? []) {
                 note.frets.forEach((fret,string) => {
-                    if (fret !== null) top = Math.min(top, 31-staffIndex(score,string,fret)*3);
+                    if (fret !== null) top = Math.min(top, 33-staffIndex(score,string,fret)*3);
                 });
             }
         }
@@ -682,6 +821,7 @@ function sync(jump=false) {
     const total = duration();
     $("seek").value=Math.min(total, playhead);
     $("clock").value=format(playhead)+" / "+format(total);
+    $("play-marker").style.left=(total?100*Math.min(1,playhead/total):0)+"%";
     const score=projectScore();
     if (project?.pdfPages && video?.player && $("pdf-follow").checked && (moving||jump)) {
         let page=1;
@@ -693,19 +833,27 @@ function sync(jump=false) {
     }
     if(!score)return;
     const ticks=score.beatsPerBar*4, measured=tick(), bar=Math.floor(measured/ticks);
-    const old=$("sheet").querySelector('.cursor[visibility="visible"]');
-    if(old)old.setAttribute("visibility","hidden");
-    const current=$("sheet").querySelector('[data-bar="'+bar+'"]');
-    if(!current)return;
+    if (visibleCursor?.bar!==bar) {
+        visibleCursor?.element.setAttribute("visibility","hidden");
+        visibleCursor?.element.parentNode.classList.remove("active-bar");
+        const view=$("sheet").querySelector('[data-bar="'+bar+'"]');
+        if(!view) { visibleCursor=null; return; }
+        view.classList.add("active-bar");
+        visibleCursor={bar,element:view.querySelector(".cursor")};
+    }
+    const current=visibleCursor.element.parentNode;
     const perSystem=measuresPerSystem(score);
     const start=measureStart(bar%perSystem===0);
-    const cursor=current.querySelector(".cursor");
+    const cursor=visibleCursor.element;
     cursor.setAttribute("x",start+(measured%ticks)*(measureEnd-start)/ticks);
     cursor.setAttribute("visibility","visible");
     const system=Math.floor(bar/perSystem);
-    if(system!==lastSystem&&(jump||moving&&$("follow").checked)){
+    if(jump || (system!==lastSystem && moving && $("follow").checked)){
         const owner=$("sheet"), row=current.parentElement;
-        owner.scrollTop+=row.getBoundingClientRect().top-owner.getBoundingClientRect().top-14;
+        const bounds=owner.getBoundingClientRect(), target=row.getBoundingClientRect();
+        if (!jump || target.top<bounds.top || target.bottom>bounds.bottom) {
+            owner.scrollTop+=target.top-bounds.top-14;
+        }
     }
     lastSystem=system;
 }
@@ -713,7 +861,9 @@ function updateEditor(){
     const score=projectScore(), note=score?.notes.find(n=>n.id===selected);
     $("note-controls").hidden=!note;
     if(!note)return;
-    const options=names[score.instrument].map((n,i)=>new Option(n,i));
+    const opens=score.tuning??tuning[score.instrument];
+    const pitchNames=["C","C♯","D","E♭","E","F","F♯","G","A♭","A","B♭","B"];
+    const options=opens.map((midi,i)=>new Option((opens.length-i)+"번 "+pitchNames[midi%12],i)).reverse();
     $("string").replaceChildren(...options);
     $("string").value=String(selectedString);
     $("length").replaceChildren(...lengths.map((n,i)=>new Option(rhythms[i],n)));
@@ -758,7 +908,13 @@ $("open-score").onclick=()=>$("score-file").click();
 $("score-file").onchange=e=>{const f=e.target.files[0];if(f)request("score",f);e.target.value="";};
 $("audio-file").onchange=e=>{const f=e.target.files[0];if(f)request("audio",f);e.target.value="";};
 $("project-file").onchange=e=>{const f=e.target.files[0];if(f)request("project",f);e.target.value="";};
-$("separate").onclick=()=>request("separate");
+$("separate").onclick=()=>{
+    if(project.tracks.length && !window.confirm("다시 분리하면 현재 트랙과 편집한 타브가 교체됩니다. 계속할까요?")) return;
+    request("separate");
+};
+$("direct-guitar").onclick=()=>request("transcribe",{id:"guitar",direct:true});
+$("direct-bass").onclick=()=>request("transcribe",{id:"bass",direct:true});
+$("rewind").onclick=()=>seek(0);
 $("cancel").onclick=()=>{
     const current=job;
     worker?.terminate();
@@ -797,6 +953,16 @@ $("youtube-form").onsubmit = event => {
     const link = parseVideoURL($("youtube-url").value);
     if (!link) return videoStatus("YouTube 영상 주소를 확인해 주세요.");
     pause();
+    if (project && project===demoProject && !Object.values(project.scores).some(score=>undoHistory.has(score))) {
+        demoProject=null;
+        for(const url of urls.values()) URL.revokeObjectURL(url);
+        files.clear();
+        urls.clear();
+        project=null;
+        selected=null;
+        playhead=0;
+        render();
+    }
     openVideo(link);
 };
 $("remove-video").onclick = closeVideo;
@@ -824,6 +990,11 @@ $("set-anchor").onclick=()=>{
 $("clear-anchors").onclick=()=>{ if(video){video.anchors=[];updateAnchorControls();} };
 $("pdf-previous").onclick=()=>setPDFPage(project.pdfPage-1);
 $("pdf-next").onclick=()=>setPDFPage(project.pdfPage+1);
+$("measure-limit").onchange=()=>{
+    if (!projectScore()) return;
+    renderScore();
+    sync(true);
+};
 $("print").onclick=()=>window.print();
 $("undo").onclick=()=>restoreEdit(true);
 $("redo").onclick=()=>restoreEdit(false);
@@ -835,13 +1006,49 @@ $("regenerate").onclick=()=>{
 };
 $("add").onclick=()=>{
     const score=projectScore(), frets=Array(names[score.instrument].length).fill(null);
+    const at=tick();
+    if (at>16000 || scoreSeconds(score,at)>=score.duration) return status("곡이 끝나기 전에 음표를 추가할 위치를 선택하세요.");
+    const existing=score.notes.find(n=>n.tick===at);
+    if (existing) {
+        selected=existing.id;
+        const free=existing.frets.indexOf(null);
+        selectedString=free<0?0:free;
+        renderScore();
+        $("fret").focus();
+        status(free<0?"모든 줄이 채워진 화음입니다.":"같은 위치의 화음에 추가할 줄과 프렛을 입력하세요.");
+        return;
+    }
+    status("");
     frets[0]=0;selected=crypto.randomUUID();selectedString=0;
     recordEdit(score);
-    score.notes.push({id:selected,tick:tick(),length:4,frets,slide:false});renderScore();
+    const next=score.notes.find(n=>n.tick>at);
+    const length=lengths.filter(n=>n<=Math.min(4,(next?.tick??at+4)-at)).at(-1);
+    score.notes.push({id:selected,tick:at,length,frets,slide:false});
+    renderScore();
+    $("fret").focus();
+    $("fret").select();
 };
 $("delete").onclick=()=>{const score=projectScore();recordEdit(score);score.notes=score.notes.filter(n=>n.id!==selected);selected=null;renderScore();};
-$("prev").onclick=()=>edit(n=>n.tick=Math.max(0,n.tick-1));
-$("next").onclick=()=>edit(n=>n.tick=Math.min(16000,n.tick+1));
+function moveNote(delta) {
+    const score=projectScore();
+    const note=score.notes.find(n=>n.id===selected);
+    if (!note) return;
+    const destination=note.tick+delta;
+    if(destination<0 || destination>16000 || scoreSeconds(score,destination)>=score.duration) return;
+    if (score.notes.some(n=>n.tick===destination)) return status("그 위치에 이미 음표가 있어요.");
+    status("");
+    edit(n=>n.tick=destination);
+    seek(scoreSeconds(score,destination));
+}
+function deselect() {
+    selected=null;
+    $("sheet").querySelector(".selected")?.classList.remove("selected");
+    updateEditor();
+    status("");
+}
+$("prev").onclick=()=>moveNote(-1);
+$("next").onclick=()=>moveNote(1);
+$("done").onclick=deselect;
 $("slide").onchange=e=>edit(n=>n.slide=e.target.checked);
 $("palm-mute").onchange=e=>edit(n=>n.palmMute=e.target.checked);
 $("clear-string").onclick=()=>edit(n=>{
@@ -851,48 +1058,76 @@ $("clear-string").onclick=()=>edit(n=>{
 });
 $("length").onchange=e=>edit(n=>n.length=Number(e.target.value));
 $("string").onchange=e=>{ selectedString=Number(e.target.value);updateEditor(); };
-$("fret").onchange=e=>edit(n=>{n.chord=null;n.deadStrings=n.deadStrings?.filter(string=>string!==selectedString);n.frets[selectedString]=Math.max(0,Math.min(24,Math.trunc(Number(e.target.value))));});
+$("fret").onchange=e=>{
+    if (!e.target.value || !e.target.validity.valid) return updateEditor();
+    edit(n=>{
+        n.chord=null;
+        n.deadStrings=n.deadStrings?.filter(string=>string!==selectedString);
+        n.frets[selectedString]=Number(e.target.value);
+    });
+};
 $("offset").onchange=e=>{
     const score=projectScore();
     recordEdit(score);
     score.offset=Math.max(-3,Math.min(3,Number(e.target.value)));
+    score.tempoDetected=false;
     renderScore();
 };
 $("tempo").onchange=e=>{
-    const score=projectScore(), bpm=Math.max(35,Math.min(300,Number(e.target.value))), ratio=bpm/score.bpm;
-    recordEdit(score);
-    if (score.tempoMap) {
-        score.tempoMap=score.tempoMap.map(point=>({...point,bpm:Math.max(35,Math.min(300,point.bpm*ratio))}));
-        score.bpm=bpm;
-        renderScore();
+    const score=projectScore();
+    if (!e.target.value || !e.target.validity.valid || project.scoreOnly) return renderScore();
+    const bpm=Number(e.target.value);
+    if (bpm===score.bpm) return;
+    const ratio=bpm/score.bpm;
+    const adjusted=rescaleNotes(score.notes,ratio);
+    const crowded=adjusted.some((note,i)=>note.tick>16000 || Math.abs(note.tick-score.notes[i].tick*ratio)>1);
+    if (crowded) {
+        e.target.value=score.bpm;
+        if (window.confirm("새 BPM에서 음표가 겹칩니다. 이 템포로 트랙을 다시 분석할까요? 실행 취소로 편집본을 복원할 수 있어요.")) {
+            request("transcribe",{id:project.activeTab,settings:{bpm,offset:score.offset,tempoDetected:false}});
+        }
         return;
     }
-    for(const note of score.notes){
-        note.tick=Math.round(note.tick*ratio);
-        note.length=lengths.reduce((a,b)=>Math.abs(a-note.length*ratio)<Math.abs(b-note.length*ratio)?a:b);
-    }
-    score.bpm=bpm;score.tempoDetected=false;renderScore();
+    recordEdit(score);
+    score.notes=adjusted;
+    score.bpm=bpm;
+    score.tempoDetected=false;
+    renderScore();
 };
 $("version").textContent="웹 v"+FRET_FLOW_VERSION;
-const dropZone=$("drop-zone");
-dropZone.addEventListener("dragover",event=>event.preventDefault());
+const dropZone=window;
+dropZone.addEventListener("dragover",event=>{
+    event.preventDefault();
+    if (event.dataTransfer.types.includes("Files")) $("drop-message").hidden=false;
+});
+dropZone.addEventListener("dragleave",event=>{
+    if(!event.relatedTarget) $("drop-message").hidden=true;
+});
 dropZone.addEventListener("drop",event=>{
     event.preventDefault();
+    $("drop-message").hidden=true;
     const file=event.dataTransfer.files[0];
     if(file)request(file.name.toLowerCase().endsWith(".fretflow")?"project":scoreFile.test(file.name)?"score":"audio",file);
 });
 new ResizeObserver(([{contentRect}]) => {
-    const perRow = Math.max(1, Math.min(4, Math.floor(contentRect.width / 155)));
+    const perRow = Math.max(1, Math.min(4, Math.floor(contentRect.width / 212)));
     if (perRow !== screenMeasures) {
         screenMeasures = perRow;
-        if (projectScore()) renderScore();
+        if (projectScore() && !printing) { renderScore(); sync(true); }
     }
 }).observe($("sheet"));
 document.addEventListener("keydown",event=>{
-    if (!projectScore()||event.target.closest("input,select,textarea,button,summary")) return;
+    if (busy || event.target.closest("input,select,textarea,summary")) return;
+    if (event.code==="Space" && !event.target.closest("button,[role=button]")) {
+        event.preventDefault();
+        if (!event.repeat) $("play").click();
+        return;
+    }
+    if (!projectScore()) return;
+    if (event.key==="Escape" && selected) return deselect();
     if ((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==="z") {
         event.preventDefault(); restoreEdit(!event.shiftKey);
-    } else if (selected&&event.key==="Delete") {
+    } else if (selected&&(event.key==="Delete"||event.key==="Backspace")) {
         event.preventDefault(); $("delete").click();
     }
 });
@@ -904,5 +1139,11 @@ addEventListener("afterprint", () => {
     printing = false;
     if (projectScore()) renderScore();
 });
-render();
+setupIcons();
+playIcon(false);
+{
+    const demo=createDemo();
+    demoProject=demo.project;
+    swapProject(demo.project,demo.files);
+}
 buttons();

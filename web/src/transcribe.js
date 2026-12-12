@@ -43,6 +43,7 @@ export function beatGrid(signal, guitarGrid = false) {
     const doubledLag = 2 * bestLag;
     if (60/(bestLag*step) >= 140
         && Math.max(correlation(doubledLag-1),correlation(doubledLag)) >= .69*correlation(bestLag)) bestLag=doubledLag;
+    refined = bestLag;
     // 여러 박에 걸쳐 가장 잘 겹치는 간격으로 짧은 RMS 창의 반올림 오차를 줄인다.
     const scorePeriod = lag => {
       const interpolate = at => {
@@ -104,27 +105,101 @@ export function beatGrid(signal, guitarGrid = false) {
   return {bpm:Math.round(600/period)/10, offset:phase>.025 ? phase-period : phase, tempoDetected:true};
 }
 
-export async function transcribe(wave, original, instrument, report) {
+// 한 음이 다음 줄을 가리거나 같은 칸에 겹치지 않도록 운지 전에 타이밍을 정리한다.
+function bassEvents(pitches, power, brightness, beat) {
+  const unit=15/beat.bpm;
+  const minimumFrames=Math.min(3,Math.max(2,Math.round(unit*.33/step)));
+  const rounded=pitches.map(value=>value===null?null:Math.round(value));
+  const smoothed=rounded.map((value,i)=>rounded[i-1]!=null && rounded[i-1]===rounded[i+1]
+    && power[i]>.6*Math.min(power[i-1],power[i+1]) ? rounded[i-1] : value);
+  const attacks = brightness.map((value,i)=>{
+    if (i<4 || value<brightness[i-1] || value<=brightness[i+1]) return false;
+    // 같은 음을 다시 뜯을 때 저음의 크기는 유지돼도 고역의 어택은 짧게 튄다.
+    const earlier = Math.max(...brightness.slice(i-4,i));
+    return value>earlier*1.75 && value>power[i]*.01 && power[i]>.65*power[i-1];
+  });
+  const events=[];
+  for (let from=0;from<smoothed.length;) {
+    const midi=smoothed[from];
+    let end=from+1;
+    while (end<smoothed.length && smoothed[end]===midi) {
+      if (midi!==null && end-from>=3 && (attacks[end] || power[end]>1.55*power[end-1])) break;
+      end++;
+    }
+    const frames=end-from;
+    if (midi!==null && frames>=minimumFrames) {
+      const tick=Math.max(0,Math.round(((from-.5)*step-beat.offset)/unit));
+      const previous=events.at(-1);
+      // 음정 추적이 잠깐 끊긴 구간과 슬라이드 중간의 짧은 반음은 별도 음표로 세지 않는다.
+      const shortGap=previous && from-previous.end<=1 && previous.midi===midi;
+      if (shortGap && !attacks.slice(previous.end,from+1).some(Boolean)
+          && power[from]<1.55*Math.min(...power.slice(previous.end-1,from+1))) {
+        previous.end=end;
+      } else if (!previous || tick!==previous.tick) {
+        events.push({midi,tick,from,end});
+      } else if (frames>previous.end-previous.from) {
+        events[events.length-1]={midi,tick,from,end};
+      }
+    }
+    from=end;
+  }
+  // 긴 슬라이드는 지나가는 프렛에서 잠깐씩 다른 음표로 검출될 수 있다.
+  return events.filter((event,i)=>{
+    if (i===0 || i===events.length-1 || event.end-event.from>5) return true;
+    if ((event.midi-events[i-1].midi)*(events[i+1].midi-event.midi)<=0) return true;
+    return !isSlide(pitches,events[i-1],events[i+1]);
+  });
+}
+
+function isSlide(pitches, previous, current) {
+  if (!previous || current.from-previous.end>18 || Math.abs(previous.midi-current.midi)<2) return false;
+  const direction=Math.sign(current.midi-previous.midi);
+  const distance=Math.abs(current.midi-previous.midi);
+  // 시작음과 도착음 사이에서 실제 음높이가 같은 방향으로 연속 이동했는지 확인한다.
+  let first=null, last=null;
+  let gap=0;
+  for (const pitch of pitches.slice(previous.end-2,current.from+2)) {
+    if (pitch===null) {
+      if (++gap>1) return false;
+      continue;
+    }
+    gap=0;
+    const progress=(pitch-previous.midi)*direction;
+    if (progress<-.4 || progress>distance+.4) return false;
+    if (last!==null && (progress<last-.12 || progress>last+1.8)) return false;
+    if (progress<.3 || progress>distance-.3) continue;
+    first??=progress;
+    last=progress;
+  }
+  return first!==null && last-first>=.45;
+}
+
+export async function transcribe(wave, original, instrument, report, settings) {
   const {signal,duration} = await monoSignal(wave);
-  let beat = beatGrid((await monoSignal(original)).signal);
-  if (!beat.tempoDetected) beat = beatGrid(signal);
+  let beat = settings??beatGrid((await monoSignal(original)).signal,true);
+  if (!settings && !beat.tempoDetected) beat = beatGrid(signal,true);
   const opens = tuning[instrument];
-  const frameSize = 1024;
-  const fft = new FFT(frameSize * 2);
-  const input = new Float64Array(frameSize*2);
+  // 저음 E의 두 주기 이상을 담는 짧은 창으로 빠르게 반복하는 16분음표를 구분한다.
+  const frameSize = 640;
+  const fft = new FFT(2048);
+  const input = new Float64Array(fft.size);
   const spectrum = fft.createComplexArray(), inverse = fft.createComplexArray();
   const prefix = new Float64Array(frameSize+1);
   const frequency = midi => 440 * 2 ** ((midi - 69) / 12);
   const minLag = Math.max(3, Math.floor(rate / frequency(opens.at(-1)+24.6)));
   const maxLag = Math.min(frameSize/2, Math.ceil(rate / frequency(opens[0]-.6)));
   const diff = new Float64Array(maxLag+2);
-  const pitches = [], power = [];
+  const pitches = [], power = [], brightness = [];
   let peak = 0;
   for (const sample of signal) peak = Math.max(peak, Math.abs(sample));
   const floor = Math.max(.00035, Math.min(.002, peak * .016));
   for (let start=0;start<signal.length;start+=hop) {
-    let p = 0;
-    for (let i=start;i<Math.min(start+hop,signal.length);i++) p+=signal[i]**2;
+    let p = 0, high = 0;
+    for (let i=start;i<Math.min(start+hop,signal.length);i++) {
+      p+=signal[i]**2;
+      if (i>=2) high+=(signal[i]-2*signal[i-1]+signal[i-2])**2;
+    }
+    brightness.push(Math.sqrt(high/hop));
     p = Math.sqrt(p/hop);
     power.push(p);
     let pitch = null;
@@ -153,7 +228,7 @@ export async function transcribe(wave, original, instrument, report) {
       }
       const trough = i=>diff[i]<diff[i-1]&&diff[i]<=diff[i+1];
       for (let lag=minLag;lag<=maxLag;lag++) {
-        if (!trough(lag) || diff[lag]>=.16) continue;
+        if (!trough(lag) || diff[lag]>=.22) continue;
         let place=lag;
         if (diff[lag]>.045 && 2*lag+2<=maxLag) {
           for(let alt=2*lag-2;alt<=2*lag+2;alt++) if(trough(alt)&&diff[alt]<diff[place]*.42) place=alt;
@@ -167,40 +242,28 @@ export async function transcribe(wave, original, instrument, report) {
     pitches.push(pitch);
     if (pitches.length%256===0) report(start/signal.length);
   }
-  const rounded=pitches.map(p=>p===null?null:Math.round(p));
-  const smoothed=rounded.map((p,i)=>rounded[i-1]!=null&&rounded[i-1]===rounded[i+1]?rounded[i-1]:p);
+  const events=bassEvents(pitches,power,brightness,beat);
   const notes=[];
   let previous=null;
   const unit=15/beat.bpm;
-  for(let from=0;from<smoothed.length;) {
-    const midi=smoothed[from];
-    let end=from+1;
-    while(end<smoothed.length&&smoothed[end]===midi) {
-      const reattack=end-from>=5&&power[end]>Math.max(...power.slice(end-3,end))*2.2;
-      if (midi!==null&&reattack) break;
-      end++;
+  for (const [index,event] of events.entries()) {
+    const {midi,tick,from,end}=event;
+    const positions=opens.map((open,string)=>({string,fret:midi-open})).filter(pos=>pos.fret>=0&&pos.fret<=24);
+    const sliding=isSlide(pitches,previous,event);
+    function cost(pos) {
+      const moved=previous&&from-previous.end<=5
+        ?Math.abs(previous.string-pos.string)*.8+Math.abs(previous.fret-pos.fret)*.5:0;
+      const slideBonus=sliding&&previous.string===pos.string&&previous.fret&&pos.fret?3:0;
+      return moved + pos.fret*.035 - slideBonus;
     }
-    if(midi!==null&&end-from>=2) {
-      const positions=opens.map((open,string)=>({string,fret:midi-open})).filter(pos=>pos.fret>=0&&pos.fret<=24);
-      function cost(pos) {
-        const moved=previous&&from-previous.end<=5
-          ?Math.abs(previous.string-pos.string)*.8+Math.abs(previous.fret-pos.fret)*.5:0;
-        return moved + pos.fret * .035;
-      }
-      const {string,fret}=positions.reduce((a,b)=>cost(a)<=cost(b)?a:b);
-      const between=[];
-      if(previous?.string===string&&previous.fret>0&&fret>0&&fret!==previous.fret&&from-previous.end<=4) {
-        const [low,high]=[midi,opens[string]+previous.fret].sort((a,b)=>a-b);
-        between.push(...pitches.slice(Math.max(0,from-4),from+4).filter(p=>p!==null&&p>low+.18&&p<high-.18));
-      }
-      const frets=opens.map((_,i)=>i===string?fret:null);
-      const hold=(end-from)*step/unit;
-      const length=lengths.reduce((a,b)=>Math.abs(a-hold)<=Math.abs(b-hold)?a:b);
-      notes.push({id:crypto.randomUUID(),tick:Math.max(0,Math.round(((from-.5)*step-beat.offset)/unit)),
-        length, frets, slide:between.length>=2&&Math.max(...between)-Math.min(...between)>=.2});
-      previous={string,fret,end};
-    }
-    from=end;
+    const {string,fret}=positions.reduce((a,b)=>cost(a)<=cost(b)?a:b);
+    const frets=opens.map((_,i)=>i===string?fret:null);
+    const hold=(end-from)*step/unit;
+    const gap=(events[index+1]?.tick??Infinity)-tick;
+    const length=lengths.reduce((a,b)=>b<=gap&&Math.abs(b-hold)<Math.abs(a-hold)?b:a);
+    const slide=sliding&&previous.string===string&&previous.fret>0&&fret>0;
+    notes.push({id:crypto.randomUUID(),tick,length,frets,slide});
+    previous={...event,string,fret};
   }
   return {instrument,duration,...beat,beatsPerBar:4,notes};
 }

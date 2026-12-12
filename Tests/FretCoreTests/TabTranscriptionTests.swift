@@ -22,6 +22,17 @@ final class TabTranscriptionTests {
         expectEqual(reloaded, score)
         expect(reloaded.isValid(for: .guitar, audioDuration: 7))
 
+        var rapid = score
+        for index in rapid.notes.indices {
+            rapid.notes[index].tick = index
+            rapid.notes[index].length = 2
+        }
+        let unedited = rapid
+        expectFalse(rapid.setTempo(50))
+        expectEqual(rapid, unedited)
+        expect(rapid.setTempo(150))
+        expect(zip(rapid.notes, rapid.notes.dropFirst()).allSatisfy { $0.tick + $0.length <= $1.tick })
+
         for (instrument, start) in [(TabInstrument.guitar, 55), (.bass, 40)] {
             var phase = 0.0
             let sweep = (0..<rate).map { index -> Float in

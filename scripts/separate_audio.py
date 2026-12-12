@@ -482,7 +482,6 @@ def main():
             if "electric-guitar" in stems:
                 split = split_electric(stems["electric-guitar"])
                 if split:
-                    del stems["electric-guitar"]
                     stems.update(split)
             write_outputs(stems, args.output.resolve())
         emit("complete", progress=1.0)

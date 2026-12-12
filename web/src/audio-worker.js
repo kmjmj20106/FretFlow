@@ -150,7 +150,7 @@ self.onmessage = async ({data}) => {
         const {ort,session} = await guitarEngine;
         result = await transcribeGuitar(value.wave,value.original,ort,session,progress,value.settings);
       } else {
-        result = await transcribe(value.wave,value.original,value.instrument,progress);
+        result = await transcribe(value.wave,value.original,value.instrument,progress,value.settings);
       }
     }
     else if(kind==="wave") result=stereoWave(value.left,value.right);

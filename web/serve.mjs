@@ -3,7 +3,7 @@ import { stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 
-const types={html:"text/html; charset=utf-8",css:"text/css",js:"text/javascript",mjs:"text/javascript",wasm:"application/wasm"};
+const types={html:"text/html; charset=utf-8",css:"text/css",js:"text/javascript",mjs:"text/javascript",wasm:"application/wasm",woff2:"font/woff2"};
 const root=resolve("dist");
 const server=createServer(async (req,res)=>{
   const path=new URL(req.url,"http://localhost").pathname;
